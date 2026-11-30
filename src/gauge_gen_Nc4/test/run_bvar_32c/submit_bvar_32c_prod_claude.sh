@@ -23,6 +23,7 @@ SRC_LIST=${SRC_LIST:-"point smeared"}
 NA_HEAVY=${NA_HEAVY:-3}
 NA_LIGHT=${NA_LIGHT:-10}
 DRYRUN=${DRYRUN:-0}
+STAGES=${STAGES:-"A B"}       # 2026-11-30: "A" = dump chains only (step B held until its GPU-memory issue is fixed)
 
 submit() {
     # $1 = dependency jobid or "", rest = script; prints the new jobid
@@ -56,12 +57,23 @@ for e in ${ENS_LIST}; do
         export SRC=${s}
         prev=""
         n=1
+        case " ${STAGES} " in
+            *" A "*)
+                ;;
+            *)
+                na=0
+                ;;
+        esac
         while [ "${n}" -le "${na}" ]; do
             prev=$(submit "${prev}" "${HERE}/run_bvar_dumper_32c_flux_claude.sh")
             echo "${e} ${s} step A link ${n}/${na}: ${prev}"
             n=$(( n + 1 ))
         done
-        jb=$(submit "${prev}" "${HERE}/run_bvar_mom_contract_32c_flux_claude.sh")
-        echo "${e} ${s} step B (after ${prev}): ${jb}"
+        case " ${STAGES} " in
+            *" B "*)
+                jb=$(submit "${prev}" "${HERE}/run_bvar_mom_contract_32c_flux_claude.sh")
+                echo "${e} ${s} step B (after ${prev}): ${jb}"
+                ;;
+        esac
     done
 done

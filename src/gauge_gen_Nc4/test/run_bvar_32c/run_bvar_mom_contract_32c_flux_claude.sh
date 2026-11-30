@@ -144,6 +144,10 @@ TIMECMD=""
 if [ "${MEMCHECK}" = "1" ]; then
     TIMECMD="/usr/bin/time -v"
 fi
+BINDOPT=""
+if [ "${BINDVERBOSE:-0}" = "1" ]; then
+    BINDOPT="--setopt=mpibind=verbose:1"
+fi
 
 echo "--start " "$(date)" "$(date +%s)"
 echo "ensemble=${cfgfilename}  beta=${beta}  src=${SRC}  pairs=${PAIRS}  sinksmear=${SINKSMEAR} (w=${SS_W} N=${SS_N})  momraw=${MOMRAW}  phasecheck=${PHASECHECK}  NSLOTS=${NSLOTS}  memcheck=${MEMCHECK}"
@@ -209,7 +213,9 @@ for dump in ${dumps}; do
 
     echo "  -> config ${idx}  [${p0mode}]"
     # one task, one GCD; rename the finished file only if the binary exited cleanly
-    ( flux run -n1 -g1 \
+    # ORIGINAL: ( flux run -n1 -g1 \
+    # BINDVERBOSE=1 (validation 2026-11-29: 9/12 GPU out-of-memory when 12 ran at once): print the GPU binding per task
+    ( flux run -n1 -g1 ${BINDOPT} \
         ${TIMECMD} "${APP}" --src "${dump}" --out "${tmp}" \
         --terms "${TERMS}" --ops "${OPS}" --op all --pairs "${PAIRS}" \
         --momops "${MOMOPS}" ${extra} \
