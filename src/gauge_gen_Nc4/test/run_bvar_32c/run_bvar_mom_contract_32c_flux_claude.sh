@@ -144,9 +144,17 @@ TIMECMD=""
 if [ "${MEMCHECK}" = "1" ]; then
     TIMECMD="/usr/bin/time -v"
 fi
-BINDOPT=""
-if [ "${BINDVERBOSE:-0}" = "1" ]; then
-    BINDOPT="--setopt=mpibind=verbose:1"
+# GPU binding (2026-11-30 diagnostic f3oBnBEtxP11: with mpibind EVERY single-task run was bound to "gpus 3", cpus 92-95,
+# so concurrent configs shared one GPU -> out of memory / memory access faults at 32c). Default now: mpibind OFF, so the
+# flux shell GPU affinity applies the GPU each run was allocated; each task prints its visible device.
+# ORIGINAL (mpibind on, verbose only with BINDVERBOSE=1):
+# BINDOPT=""
+# if [ "${BINDVERBOSE:-0}" = "1" ]; then
+#     BINDOPT="--setopt=mpibind=verbose:1"
+# fi
+BINDOPT="--setopt=mpibind=off"
+if [ "${MPIBIND:-off}" = "on" ]; then
+    BINDOPT=""
 fi
 
 echo "--start " "$(date)" "$(date +%s)"
@@ -216,6 +224,7 @@ for dump in ${dumps}; do
     # ORIGINAL: ( flux run -n1 -g1 \
     # BINDVERBOSE=1 (validation 2026-11-29: 9/12 GPU out-of-memory when 12 ran at once): print the GPU binding per task
     ( flux run -n1 -g1 ${BINDOPT} \
+        bash -c 'echo "task on $(hostname): ROCR_VISIBLE_DEVICES=${ROCR_VISIBLE_DEVICES:-unset} HIP_VISIBLE_DEVICES=${HIP_VISIBLE_DEVICES:-unset}"; exec "$@"' bind_report \
         ${TIMECMD} "${APP}" --src "${dump}" --out "${tmp}" \
         --terms "${TERMS}" --ops "${OPS}" --op all --pairs "${PAIRS}" \
         --momops "${MOMOPS}" ${extra} \

@@ -30,8 +30,17 @@ fi
 
 # Source file to compile (default: the two-baryon correlator driver).
 SRC_NAME="${1:-two_baryon_corr_claude.cc}"
-SRC_DIR="${ROOT}/src/gauge_gen_Nc4"
-SRC="${SRC_DIR}/${SRC_NAME}"
+# SRC_DIR="${ROOT}/src/gauge_gen_Nc4"
+# SRC="${SRC_DIR}/${SRC_NAME}"
+# 2026-11-30: an ABSOLUTE path is also accepted (e.g. Grid/examples/disc_lma_estimator_bench_v3_claude.cc); the
+# binary then goes to that file's own ./bin. Relative names behave exactly as before.
+if [ "${SRC_NAME:0:1}" = "/" ]; then
+    SRC="${SRC_NAME}"
+    SRC_DIR="$(dirname "${SRC_NAME}")"
+else
+    SRC_DIR="${ROOT}/src/gauge_gen_Nc4"
+    SRC="${SRC_DIR}/${SRC_NAME}"
+fi
 BIN_DIR="${SRC_DIR}/bin"
 BIN_NAME="$(basename "${SRC_NAME}" .cc)"
 

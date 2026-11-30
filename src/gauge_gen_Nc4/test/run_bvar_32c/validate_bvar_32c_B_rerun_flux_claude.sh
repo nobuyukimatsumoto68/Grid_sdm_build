@@ -5,7 +5,8 @@
 # 12 contractions ran at once in the 8-node job; the 3 that survived (m0.1/m0.3/m0.4 smeared) took 11-12.5 min.
 # Plan: grid_claude/bvar_32c_port_impl_plan_claude.md Sec. 7. ONE node:
 #   phase 1: m0p0100 point traj 400 ALONE (does one 32c contraction fit one GPU?);
-#   phase 2: the other 8 FOUR AT A TIME on the node (= production: 4 slots per node), with the GPU binding printed
+#   phase 2: the other 8 FOUR AT A TIME on the node (= production: 4 slots per node); rerun 2 (2026-11-30): mpibind off
+#            in the contraction driver (all tasks were on gpus 3); phase 1 self-skips if its output exists; binding printed
 #            (BINDVERBOSE=1) and rocm-smi VRAM snapshots every 60 s into val32cB_vram_claude.log.
 # The dumps exist (step A passed); outputs are the production files (self-skip later). Claude does NOT submit.
 #
@@ -34,7 +35,8 @@ flux resource list
 # VRAM snapshots in the background (read-only monitoring; ends with the job)
 ( while true; do
       date
-      rocm-smi --showmeminfo vram 2>&1 | grep -i "vram total\|used"
+      # ORIGINAL: rocm-smi --showmeminfo vram 2>&1 | grep -i "vram total\|used"   (matched nothing on tuolumne)
+      rocm-smi --showmeminfo vram 2>&1 | tail -20
       sleep 60
   done ) > "${HERE}/val32cB_vram_claude.log" 2>&1 &
 

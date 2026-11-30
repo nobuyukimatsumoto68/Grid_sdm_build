@@ -52,7 +52,9 @@ if [ ! -x "${BIN}" ]; then
     exit 1
 fi
 mkdir -p "${OUTDIR}"
-JOB=${FLUX_JOB_ID:-nojob$(date +%s)}
+# FLUX_JOB_ID is not set inside a flux batch script (2026-11-27 logs came out as nojob<epoch>): ask the instance
+# JOB=${FLUX_JOB_ID:-nojob$(date +%s)}
+JOB=$(flux getattr jobid 2>/dev/null || echo nojob$(date +%s))
 SUM=${OUTDIR}/stress_${JOB}_summary_claude.log
 echo "stress job ${JOB} on $(hostname) $(date): conf ${CONF_PATH}/${CONF_PREFIX}.${CONF} level ${LEVEL} modes ${MODES} ncalls ${NCALLS} maxtime ${MAXTIME} s bin ${BIN} ($(ls -la --time-style=+%Y-%m-%d_%H:%M ${BIN} | awk '{print $6}'))" 2>&1 | tee ${SUM}
 
