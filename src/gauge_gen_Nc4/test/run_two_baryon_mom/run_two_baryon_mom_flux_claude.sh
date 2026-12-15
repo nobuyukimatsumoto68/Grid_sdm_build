@@ -1,0 +1,137 @@
+#!/bin/bash
+# run_two_baryon_mom_flux_claude.sh
+# FLUX batch launcher (tuolumne / MI300A) for the two-baryon P=0 + fixed-point sink contraction
+# two_baryon_mom_contract_claude over the stored 8-corner q00 dumps (Chunk 3 of
+# two_baryon_irrep_ops_impl_plan_claude.md; handoff: two_baryon_mom_production_handoff_claude.md).
+# Pattern copied from test/run_bvar_mom_contract/run_bvar_mom_contract_flux_claude.sh: one config
+# per invocation, single rank (--mpi 1.1.1.1, one GCD), NSLOTS configs fanned out concurrently.
+#
+# Per config:
+#   - source set 0 = SMEARED dump  ${LUSTRE}/two_baryon_2448_<ens>/<cfg>.<idx>.prop.lime
+#     source set 1 = POINT   dump  ${LUSTRE}/two_baryon_2448_<ens>_point/<cfg>.<idx>.prop.lime
+#     (same set order as the old _ss production)
+#   - sink kinds: 0 = point, then one per (w N) in SINKS (default 2.0 20 / 3.0 40 / 4.5 70),
+#     gauge field ${CONFROOT}/<cfg>/<cfg>_lat.<idx> for the sink smearing
+#   - all 28 source pairs, --check 4 (per-site Laplace self-check, printed as SELF-CHECK)
+#   - output ${LUSTRE}/obs_twobaryon_mom_2448_<ens>/mom.<idx>.h5 (+ mom.<idx>.log)
+#     SKIP if it exists (never rm/overwrite); written as <out>.inprogress.h5, renamed on success
+#
+# ONE ENSEMBLE PER JOB. Claude does NOT submit.
+#
+# Build first (ON tuolumne, after pulling the new files):
+#   cd ${ROOT}/Grid_sdm_build && source ${ROOT}/env.sh
+#   GRID=${ROOT}/build ./compile_two_baryon_claude.sh two_baryon_mom_contract_claude.cc
+# Submit yourself (validation first: m0.4 lat.1000, compare with the local run; then the sets):
+#   ENS=m0p4000 CLIST=1000 flux batch -q pdebug -N 1 -n 4 -t 30m run_two_baryon_mom_flux_claude.sh
+#   ENS=m0p4000 flux batch run_two_baryon_mom_flux_claude.sh
+#   ENS=m0p3000 ... ; ENS=m0p2000 ... ; ENS=m0p1000 ...
+#FLUX: -t 120m
+#FLUX: --output=two_baryon_mom_{{id}}.out
+#FLUX: -q pbatch
+#FLUX: -N 2
+#FLUX: -n 8
+#FLUX: -g 1
+#FLUX: --exclusive
+
+set -u
+
+date; hostname
+export FASTLOAD_VERBOSE=1
+export SPINDLE_FLUXOPT=off
+export HDF5_USE_FILE_LOCKING=FALSE
+
+ROOT=/usr/workspace/lsd/matsumoto5/su4_32c
+source ${ROOT}/env.sh
+SRCDIR=${ROOT}/Grid_sdm_build/src/gauge_gen_Nc4
+APP=${SRCDIR}/bin/two_baryon_mom_contract_claude
+
+# ---------------- ensemble (ONE per job): the 4 heavy ensembles with 8-corner q00 dumps ----------------
+ENS=${ENS:-m0p4000}
+case "${ENS}" in
+    *m0p1*|*10p865*)  betastr=10p865; massstr=0p1000 ;;
+    *m0p2*|*10p990*)  betastr=10p990; massstr=0p2000 ;;
+    *m0p3*|*11p035*)  betastr=11p035; massstr=0p3000 ;;
+    *m0p4*|*11p045*)  betastr=11p045; massstr=0p4000 ;;
+    *) echo "ERROR: ENS='${ENS}' not one of m0p1000/m0p2000/m0p3000/m0p4000" >&2; exit 1 ;;
+esac
+cfgfilename=conf_nc4nf1_2448_b${betastr}_m${massstr}
+LUSTRE=/p/lustre5/matsumoto5
+CONFROOT=${CONFROOT:-${LUSTRE}/conf_nc4nf1_2448}
+
+# ---------------- knobs ----------------
+SINKS=${SINKS:-"2.0 20 3.0 40 4.5 70"}   # (w N) pairs, one smeared sink kind each (user 2026-12-15)
+NCHECK=${NCHECK:-4}                       # per-site Laplace self-check sites per config
+NSLOTS=${NSLOTS:-8}                       # concurrent single-GCD configs (= -n above)
+
+DUMP_SM=${DUMP_SM:-${LUSTRE}/two_baryon_2448_b${betastr}_m${massstr}}
+DUMP_PT=${DUMP_PT:-${LUSTRE}/two_baryon_2448_b${betastr}_m${massstr}_point}
+OUTDIR=${OUTDIR:-${LUSTRE}/obs_twobaryon_mom_2448_b${betastr}_m${massstr}}
+mkdir -p "${OUTDIR}"
+
+LATT="24.24.24.48"
+MPIGRID="1.1.1.1"
+PARAMS_GRID="--grid ${LATT} --mpi ${MPIGRID} --threads 8 --accelerator-threads 8 --shm 2048 --shm-mpi 1"
+
+[ -x "${APP}" ] || { echo "ERROR: binary not executable: ${APP} -- build on tuolumne first" >&2; exit 1; }
+
+# sink-smear arguments from SINKS
+set -- ${SINKS}
+[ $(( $# % 2 )) -eq 0 ] || { echo "ERROR: SINKS must be (w N) pairs: '${SINKS}'" >&2; exit 1; }
+SINKARGS=""
+while [ $# -gt 0 ]; do
+    SINKARGS="${SINKARGS} --sink-smear $1 $2"
+    shift 2
+done
+
+echo "--start " "$(date)" "$(date +%s)"
+echo "ensemble=${cfgfilename}  sinks=[point ${SINKS}]  ncheck=${NCHECK}  NSLOTS=${NSLOTS}"
+echo "dumps  = ${DUMP_SM} (set0)  ${DUMP_PT} (set1)"
+echo "outdir = ${OUTDIR}"
+
+# config selection: CLIST override, else every smeared dump present.
+if [ -n "${CLIST:-}" ]; then
+    dumps=""
+    for i in ${CLIST}; do
+        dumps="${dumps} ${DUMP_SM}/${cfgfilename}.${i}.prop.lime"
+    done
+else
+    dumps=$(ls "${DUMP_SM}"/${cfgfilename}.*.prop.lime 2>/dev/null)
+fi
+[ -n "${dumps}" ] || { echo "no dumps found in ${DUMP_SM}"; exit 0; }
+
+running=0
+for dump in ${dumps}; do
+    base=$(basename "${dump}")
+    stem=${base%.prop.lime}
+    idx=${stem##*.}
+    dumppt="${DUMP_PT}/${base}"
+    gauge="${CONFROOT}/${cfgfilename}/${cfgfilename}_lat.${idx}"
+    out="${OUTDIR}/mom.${idx}.h5"
+    tmp="${OUTDIR}/mom.${idx}.h5.inprogress.h5"
+    log="${OUTDIR}/mom.${idx}.log"
+
+    if [ ! -f "${dump}" ];   then echo "  WARN no smeared dump, skip idx ${idx}: ${dump}"; continue; fi
+    if [ ! -f "${dumppt}" ]; then echo "  WARN no point dump, skip idx ${idx}: ${dumppt}"; continue; fi
+    if [ ! -f "${gauge}" ];  then echo "  WARN no gauge config, skip idx ${idx}: ${gauge}"; continue; fi
+    if [ -s "${out}" ];      then echo "  SKIP (exists): ${out}"; continue; fi
+
+    echo "  -> config ${idx}"
+    # one task, one GCD; rename the finished file only if the binary exited cleanly
+    ( flux run -n1 -g1 \
+        "${APP}" --src "${dump}" --src "${dumppt}" --out "${tmp}" \
+        --config "${gauge}" ${SINKARGS} --pairs all --check "${NCHECK}" \
+        ${PARAMS_GRID} > "${log}" 2>&1 \
+      && mv "${tmp}" "${out}" \
+      || echo "  FAILED config ${idx} (see ${log})" ) &
+
+    running=$(( running + 1 ))
+    if [ "${running}" -ge "${NSLOTS}" ]; then
+        wait -n
+        running=$(( running - 1 ))
+    fi
+done
+wait
+
+echo "==== self-check summary (should all be PASSED) ===="
+grep -h "SELF-CHECK" "${OUTDIR}"/mom.*.log 2>/dev/null | awk '{print $NF}' | sort | uniq -c
+echo "--end " "$(date)" "$(date +%s)"
