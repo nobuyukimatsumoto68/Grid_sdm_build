@@ -1,115 +1,77 @@
 #!/bin/bash
 # tmp_claude.sh
 #
-# Momentum-projected bvar contraction, Chunk 3 (baryon_variants_mom_impl_plan_claude.md):
-#   (1) compile baryon_variants_mom_corr_claude.cc
-#   (2) COLD 8^4 (ColdConfig.pdfull.lime, 2 source corners): same args as the production
-#       ColdConfig.bvar.h5 run (--pairs block --sink-smear 2.0 20) + all-pairs terms + --momops
-#       --mom-raw --phase-check 3 -> ColdConfig.bvarmom.h5
-#   (3) COLD with --no-p0 (point sink only)                    -> ColdConfig.bvarmom_nop0.h5
-#   (4) REAL GAUGE 16^3x8 (lat16c.pdfull.lime): --phase-check 3, point + smeared sink
-#       (3.0 40, --config ckpoint_lat.10000), timing of the 1225-pair pass -> lat16c.bvarmom.h5
-#   (5) python checks: legacy vs production files, rest-frame relation, component equality,
-#       hermiticity, --no-p0, effective energies
+# Two-baryon momentum-projected sinks, Chunk 2 validation
+# (src/gauge_gen_Nc4/two_baryon_irrep_ops_impl_plan_claude.md):
+#   (1) compile two_baryon_mom_contract_claude.cc (Grid build_cuda129)
+#   (2) COLD 8^4, existing ColdConfig.prop.lime (point source, NOT re-dumped), passed twice as
+#       two source sets; sink kinds point + smeared (2.0 20, same as the old ColdConfig.gevp.h5);
+#       --check 6 --brute                                   -> ColdConfig.mom.h5
+#   (3) REAL m0.4 lat.1000 (24^3x48, smeared source w=3), point sink only (no local gauge
+#       config for sink smearing); --check 4; timing          -> gevp_mom.1000.h5
+#   (4) python checks: regression vs ColdConfig.gevp.h5 / gevp.1000.h5, set1 == set0 (cold),
+#       effective masses (P=0 vs fixed-point vs 2 m_B)
 #
 # NOTE: uses GPU device 0 -- run only when device 0 is free.
 # Run:  ./tmp_claude.sh
-# Then Claude reads: chunk_mom_validate_claude.log
+# Then Claude reads: two_baryon_mom_chunk2_claude.log
 set -u
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-LOG="${ROOT}/chunk_mom_validate_claude.log"
+LOG="${ROOT}/two_baryon_mom_chunk2_claude.log"
 BINDIR="${ROOT}/src/gauge_gen_Nc4"
-CONF16="/mnt/baracuda_14/grid_claude/16c/ckpoint_lat.10000"
-TERMS="baryon_variants_terms_all_claude.txt"
-MOMOPS="baryon_mom_ops_claude.txt"
-CHECK="baryon_variants_mom_check_claude.py"
+BIN="./bin/two_baryon_mom_contract_claude"
+PROP1000="props_2448_b11p045_m0p4000/conf_nc4nf1_2448_b11p045_m0p4000.1000.prop.lime"
+CHECK="two_baryon_mom_check_claude.py"
 
-# Open MPI rebuilt for the upgraded OS (build_openmpi_cuda129_claude.sh): the old
-# openmpi_cuda hangs at launch. Same version 4.1.8, so LD_LIBRARY_PATH (which beats the
-# binaries' RUNPATH) is enough to switch the runtime.
+# Open MPI rebuilt for the upgraded OS (the old openmpi_cuda hangs at launch).
 export PATH=/mnt/hdd_barracuda/opt/openmpi_cuda129/bin:${PATH}
 export LD_LIBRARY_PATH=/mnt/hdd_barracuda/opt/openmpi_cuda129/lib:${LD_LIBRARY_PATH:-}
+export OMPI_CXX=g++-12
+export OMPI_CC=gcc-12
+export OMP_NUM_THREADS=4
 
 {
   echo "=================================================================="
-  echo " (0) install the rebuilt Grid library + headers (Grid/ subdir only; the full"
-  echo "     'make' stopped in examples/ on disc.cc / chcond3.cc: missing reweight.h)"
+  echo " (1) COMPILE two_baryon_mom_contract_claude.cc"
   date
   echo "=================================================================="
-  echo "MPI runtime: $(which mpirun)"
-  export OMPI_CXX=g++-12
-  export OMPI_CC=gcc-12
-  make -C /mnt/baracuda_14/grid_claude/build_cuda129/Grid install > /dev/null || { echo "GRID INSTALL FAILED"; exit 1; }
-  ls -la /mnt/baracuda_14/grid_claude/build_cuda129/lib/libGrid.a || { echo "libGrid.a NOT INSTALLED"; exit 1; }
+  ls -la /mnt/baracuda_14/grid_claude/build_cuda129/lib/libGrid.a || { echo "libGrid.a MISSING"; exit 1; }
+  GRID=/mnt/baracuda_14/grid_claude/build_cuda129 "${ROOT}/compile_two_baryon_claude.sh" two_baryon_mom_contract_claude.cc || { echo "COMPILE FAILED"; exit 1; }
 
   echo
   echo "=================================================================="
-  echo " (1) COMPILE baryon_variants_mom_corr_claude.cc"
+  echo " (2) COLD 8^4: 2 sets (same file), point + smeared sink 2.0 20, --check 6 --brute -> ColdConfig.mom.h5"
   date
   echo "=================================================================="
-  # ORIGINAL: "${ROOT}/compile_two_baryon_claude.sh" baryon_variants_mom_corr_claude.cc || { echo "COMPILE FAILED"; exit 1; }
-  # Grid rebuilt with CUDA 12.9 + g++-12 (build_grid_cuda129_claude.sh); the old build/ is CUDA 12.6
-  GRID=/mnt/baracuda_14/grid_claude/build_cuda129 "${ROOT}/compile_two_baryon_claude.sh" baryon_variants_mom_corr_claude.cc || { echo "COMPILE FAILED"; exit 1; }
+  ( cd "${BINDIR}" && ${BIN} --grid 8.8.8.8 --mpi 1.1.1.1 \
+      --src ColdConfig.prop.lime --src ColdConfig.prop.lime --out ColdConfig.mom.h5 \
+      --sink-smear 2.0 20 --check 6 --brute ) || { echo "COLD RUN FAILED"; exit 1; }
 
   echo
   echo "=================================================================="
-  echo " (2) COLD 8^4: --pairs block --sink-smear 2.0 20 --momops --mom-raw --phase-check 3 -> ColdConfig.bvarmom.h5"
+  echo " (3) REAL m0.4 lat.1000 24^3x48: point sink, --check 4 -> gevp_mom.1000.h5"
   date
   echo "=================================================================="
-  ( cd "${BINDIR}" && ./bin/baryon_variants_mom_corr_claude --grid 8.8.8.8 --mpi 1.1.1.1 \
-      --src ColdConfig.pdfull.lime --out ColdConfig.bvarmom.h5 \
-      --terms ${TERMS} --ops baryon_variants_ops_claude.txt --op all --pairs block \
-      --sink-smear 2.0 20 --momops ${MOMOPS} --mom-raw --phase-check 3 ) || { echo "COLD RUN FAILED"; exit 1; }
-
-  echo
-  echo "=================================================================="
-  echo " (3) COLD 8^4: --no-p0 (point sink only) -> ColdConfig.bvarmom_nop0.h5"
-  date
-  echo "=================================================================="
-  ( cd "${BINDIR}" && ./bin/baryon_variants_mom_corr_claude --grid 8.8.8.8 --mpi 1.1.1.1 \
-      --src ColdConfig.pdfull.lime --out ColdConfig.bvarmom_nop0.h5 \
-      --terms ${TERMS} --momops ${MOMOPS} --no-p0 ) || { echo "COLD NO-P0 RUN FAILED"; exit 1; }
-
-  echo
-  echo "=================================================================="
-  echo " (4) REAL GAUGE 16^3x8: --pairs block --sink-smear 3.0 40 --momops --phase-check 3 -> lat16c.bvarmom.h5"
-  date
-  echo "=================================================================="
-  ( cd "${BINDIR}" && ./bin/baryon_variants_mom_corr_claude --grid 16.16.16.8 --mpi 1.1.1.1 \
-      --src lat16c.pdfull.lime --out lat16c.bvarmom.h5 \
-      --terms ${TERMS} --ops baryon_variants_ops_claude.txt --op all --pairs block \
-      --config "${CONF16}" --sink-smear 3.0 40 --momops ${MOMOPS} --phase-check 3 ) || { echo "16c RUN FAILED"; exit 1; }
+  ( cd "${BINDIR}" && ${BIN} --grid 24.24.24.48 --mpi 1.1.1.1 \
+      --src "${PROP1000}" --out gevp_mom.1000.h5 --check 4 ) || { echo "LAT.1000 RUN FAILED"; exit 1; }
   date
 
   echo
   echo "=================================================================="
-  echo " (5) python checks"
+  echo " (4) python checks"
   echo "=================================================================="
   cd "${BINDIR}" || exit 1
-  export OMP_NUM_THREADS=4
-  echo "---- cold: legacy p=0 datasets vs production ColdConfig.bvar.h5"
-  python3 ${CHECK} legacy ColdConfig.bvarmom.h5 ColdConfig.bvar.h5
-  echo "---- cold: rest-frame relation Aaron ops vs our Cop"
-  python3 ${CHECK} rest ColdConfig.bvarmom.h5
-  echo "---- cold: component equality within (frame, irrep)"
-  python3 ${CHECK} comps ColdConfig.bvarmom.h5
-  echo "---- cold: hermiticity"
-  python3 ${CHECK} herm ColdConfig.bvarmom.h5
-  echo "---- cold: --no-p0 file vs full file"
-  python3 ${CHECK} nop0 ColdConfig.bvarmom_nop0.h5 ColdConfig.bvarmom.h5
-  echo "---- cold: effective energies"
-  python3 ${CHECK} eff ColdConfig.bvarmom.h5
-  echo "---- 16c: legacy p=0 datasets vs production lat16c.bvar.h5 (point sink only there)"
-  python3 ${CHECK} legacy lat16c.bvarmom.h5 lat16c.bvar.h5
-  echo "---- 16c: effective energies (one config, orientation only)"
-  python3 ${CHECK} eff lat16c.bvarmom.h5
+  echo "---- cold: regression vs ColdConfig.gevp.h5 + set1 == set0 + effective masses"
+  python3 ${CHECK} ColdConfig.mom.h5 ColdConfig.gevp.h5 --sets-identical
+  echo "---- lat.1000: regression vs gevp.1000.h5 + effective masses"
+  python3 ${CHECK} gevp_mom.1000.h5 gevp.1000.h5
   echo "---- C++ built-in checks (grep)"
-  grep -h -E "phase-check summary|momentum check:|wrote " "${LOG}" 2>/dev/null | tail -n 20
+  grep -h -E "SELF-CHECK|max rel/max|expect 0\)|pairs done in|wrote " "${LOG}" 2>/dev/null | tail -n 40
 
   echo
   echo "=================================================================="
-  echo " chunk 3 (momentum) run finished"
+  echo " chunk 2 (two-baryon P=0 sink) run finished"
   date
   echo "=================================================================="
 } 2>&1 | tee "${LOG}"
