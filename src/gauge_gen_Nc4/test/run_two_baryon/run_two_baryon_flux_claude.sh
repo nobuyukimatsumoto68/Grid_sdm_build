@@ -39,7 +39,8 @@ APP=${ROOT}/Grid_sdm_build/src/gauge_gen_Nc4/bin/two_baryon_corr_claude
 
 # ---------------- ensemble (interacting: b11.045, m0.4) ----------------
 mass=0.4000
-M5=1.5
+# M5=1.5
+M5=1.8   # = sea M5 of b11p045 (grid_claude/sungwoo_xml_params_claude.txt; user decision 2026-12-15)
 betastr=11p045
 massstr=0p4000
 cfgfilename=conf_nc4nf1_2448_b${betastr}_m${massstr}

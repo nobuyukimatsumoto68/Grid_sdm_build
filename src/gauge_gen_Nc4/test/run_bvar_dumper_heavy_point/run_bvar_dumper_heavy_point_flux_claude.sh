@@ -49,15 +49,17 @@ ROOT=/usr/workspace/lsd/matsumoto5/su4_32c
 source ${ROOT}/env.sh
 APP=${ROOT}/Grid_sdm_build/src/gauge_gen_Nc4/bin/point2all_prop_dumper_full_claude
 
-M5=1.5
+# M5=1.5
+# 2026-12-15: valence M5 = sea M5 PER ENSEMBLE (Sungwoo's 24c XMLs: 1.8 for m0.1 b10p865 and m0.4 b11p045, 1.5 for
+# m0.2 / m0.3); plan Grid_sdm_build/src/gauge_gen_Nc4/bvar_m5_per_ensemble_impl_plan_claude.md. Set in the case below.
 
 # ---------------- ensemble (ONE per job): heavy streams only ----------------
 ENS=${ENS:-m0p1000}
 case "${ENS}" in
-    *m0p1*|*10p865*)  betastr=10p865; massstr=0p1000; mass=0.1000; CMIN_DEF=1000; CMAX_DEF=4640; CSTRIDE_DEF=40 ;;
-    *m0p2*|*10p990*)  betastr=10p990; massstr=0p2000; mass=0.2000; CMIN_DEF=1000; CMAX_DEF=4680; CSTRIDE_DEF=40 ;;
-    *m0p3*|*11p035*)  betastr=11p035; massstr=0p3000; mass=0.3000; CMIN_DEF=1000; CMAX_DEF=7960; CSTRIDE_DEF=80 ;;
-    *m0p4*|*11p045*)  betastr=11p045; massstr=0p4000; mass=0.4000; CMIN_DEF=1000; CMAX_DEF=9960; CSTRIDE_DEF=80 ;;
+    *m0p1*|*10p865*)  betastr=10p865; massstr=0p1000; mass=0.1000; CMIN_DEF=1000; CMAX_DEF=4640; CSTRIDE_DEF=40; M5=1.8 ;;
+    *m0p2*|*10p990*)  betastr=10p990; massstr=0p2000; mass=0.2000; CMIN_DEF=1000; CMAX_DEF=4680; CSTRIDE_DEF=40; M5=1.5 ;;
+    *m0p3*|*11p035*)  betastr=11p035; massstr=0p3000; mass=0.3000; CMIN_DEF=1000; CMAX_DEF=7960; CSTRIDE_DEF=80; M5=1.5 ;;
+    *m0p4*|*11p045*)  betastr=11p045; massstr=0p4000; mass=0.4000; CMIN_DEF=1000; CMAX_DEF=9960; CSTRIDE_DEF=80; M5=1.8 ;;
     *) echo "ERROR: ENS='${ENS}' not one of m0p1000/m0p2000/m0p3000/m0p4000 (light masses: run_bvar_dumper_light_flux_claude.sh)" >&2; exit 1 ;;
 esac
 cfgfilename=conf_nc4nf1_2448_b${betastr}_m${massstr}

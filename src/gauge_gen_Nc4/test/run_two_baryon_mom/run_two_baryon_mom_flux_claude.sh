@@ -22,9 +22,11 @@
 #   cd ${ROOT}/Grid_sdm_build && source ${ROOT}/env.sh
 #   GRID=${ROOT}/build ./compile_two_baryon_claude.sh two_baryon_mom_contract_claude.cc
 # Submit yourself (validation first: m0.4 lat.1000, compare with the local run; then the sets):
-#   ENS=m0p4000 CLIST=1000 flux batch -q pdebug -N 1 -n 4 -t 30m run_two_baryon_mom_flux_claude.sh
-#   ENS=m0p4000 flux batch run_two_baryon_mom_flux_claude.sh
-#   ENS=m0p3000 ... ; ENS=m0p2000 ... ; ENS=m0p1000 ...
+#   flux batch --env=ENS=m0p4000 --env=CLIST=1000 -q pdebug -N 1 -n 4 -t 30m run_two_baryon_mom_flux_claude.sh
+#   flux batch --env=ENS=m0p4000 run_two_baryon_mom_flux_claude.sh
+#   flux batch --env=ENS=m0p3000 ... ; --env=ENS=m0p2000 ...
+#   m0p1000 / m0p4000 only after the M5=1.8 re-dump (test/run_two_baryon_redump/); pass --env explicitly,
+#   the default ENS is m0p4000. Dumps whose stored M5 != sea M5 are skipped.
 #FLUX: -t 120m
 #FLUX: --output=two_baryon_mom_{{id}}.out
 #FLUX: -q pbatch
@@ -56,6 +58,12 @@ case "${ENS}" in
 esac
 cfgfilename=conf_nc4nf1_2448_b${betastr}_m${massstr}
 LUSTRE=/p/lustre5/matsumoto5
+# Valence M5 must equal the sea M5 (user decision 2026-12-15; grid_claude/sungwoo_xml_params_claude.txt):
+# 1.8 at b10p865 (m0.1) and b11p045 (m0.4), 1.5 elsewhere. Dumps with another M5 are SKIPPED below.
+case "${betastr}" in
+    10p865|11p045) M5_EXPECT=1.8 ;;
+    *)             M5_EXPECT=1.5 ;;
+esac
 CONFROOT=${CONFROOT:-${LUSTRE}/conf_nc4nf1_2448}
 
 # ---------------- knobs ----------------
@@ -84,7 +92,7 @@ while [ $# -gt 0 ]; do
 done
 
 echo "--start " "$(date)" "$(date +%s)"
-echo "ensemble=${cfgfilename}  sinks=[point ${SINKS}]  ncheck=${NCHECK}  NSLOTS=${NSLOTS}"
+echo "ensemble=${cfgfilename}  M5_EXPECT=${M5_EXPECT}  sinks=[point ${SINKS}]  ncheck=${NCHECK}  NSLOTS=${NSLOTS}"
 echo "dumps  = ${DUMP_SM} (set0)  ${DUMP_PT} (set1)"
 echo "outdir = ${OUTDIR}"
 
@@ -114,6 +122,12 @@ for dump in ${dumps}; do
     if [ ! -f "${dumppt}" ]; then echo "  WARN no point dump, skip idx ${idx}: ${dumppt}"; continue; fi
     if [ ! -f "${gauge}" ];  then echo "  WARN no gauge config, skip idx ${idx}: ${gauge}"; continue; fi
     if [ -s "${out}" ];      then echo "  SKIP (exists): ${out}"; continue; fi
+    m5sm=$(grep -a -m1 -o '<M5>[^<]*' "${dump}" | head -1 | cut -c5-)
+    m5pt=$(grep -a -m1 -o '<M5>[^<]*' "${dumppt}" | head -1 | cut -c5-)
+    if [ "${m5sm}" != "${M5_EXPECT}" ] || [ "${m5pt}" != "${M5_EXPECT}" ]; then
+        echo "  SKIP M5 mismatch idx ${idx}: smeared M5=${m5sm} point M5=${m5pt}, expected ${M5_EXPECT}"
+        continue
+    fi
 
     echo "  -> config ${idx}"
     # one task, one GCD; rename the finished file only if the binary exited cleanly
