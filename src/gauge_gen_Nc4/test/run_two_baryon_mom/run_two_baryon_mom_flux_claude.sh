@@ -26,6 +26,7 @@
 #   m0.1 / m0.4 (after the M5 1.8 re-dump; afterok on BOTH re-dump jobs of the ensemble):
 #   flux batch --env=ENS=m0p4000 --dependency=afterok:<smeared id> --dependency=afterok:<point id> run_two_baryon_mom_flux_claude.sh
 #   flux batch --env=ENS=m0p3000 ... ; --env=ENS=m0p2000 ...
+#   frames (after run_q00_frames_flux_claude.sh): flux batch --env=ENS=m0p3000 --env=FRAME=o0_0_0_24 run_two_baryon_mom_flux_claude.sh
 #   m0p1000 / m0p4000 only after the M5=1.8 re-dump (test/run_two_baryon_redump/); pass --env explicitly,
 #   ENS has NO default (job exits if unset). Dumps whose stored M5 != sea M5 are skipped.
 #FLUX: -t 120m
@@ -73,9 +74,17 @@ SINKS=${SINKS:-"2.0 20 3.0 40 4.5 70"}   # (w N) pairs, one smeared sink kind ea
 NCHECK=${NCHECK:-4}                       # per-site Laplace self-check sites per config
 NSLOTS=${NSLOTS:-8}                       # concurrent single-GCD configs (= -n above)
 
-DUMP_SM=${DUMP_SM:-${LUSTRE}/two_baryon_2448_b${betastr}_m${massstr}}
-DUMP_PT=${DUMP_PT:-${LUSTRE}/two_baryon_2448_b${betastr}_m${massstr}_point}
-OUTDIR=${OUTDIR:-${LUSTRE}/obs_twobaryon_mom_2448_b${betastr}_m${massstr}}
+# Source frame (Chunk 6, 2026-12-16): FRAME="" = frame 0 (original dirs); FRAME=o<x>_<y>_<z>_<t> = the dumps of
+# run_q00_frames_flux_claude.sh. The binary reads the origin from the records and writes t - t_origin.
+FRAME=${FRAME:-}
+FSUF=""
+[ -n "${FRAME}" ] && FSUF="_${FRAME}"
+# DUMP_SM=${DUMP_SM:-${LUSTRE}/two_baryon_2448_b${betastr}_m${massstr}}
+# DUMP_PT=${DUMP_PT:-${LUSTRE}/two_baryon_2448_b${betastr}_m${massstr}_point}
+# OUTDIR=${OUTDIR:-${LUSTRE}/obs_twobaryon_mom_2448_b${betastr}_m${massstr}}
+DUMP_SM=${DUMP_SM:-${LUSTRE}/two_baryon_2448_b${betastr}_m${massstr}${FSUF}}
+DUMP_PT=${DUMP_PT:-${LUSTRE}/two_baryon_2448_b${betastr}_m${massstr}_point${FSUF}}
+OUTDIR=${OUTDIR:-${LUSTRE}/obs_twobaryon_mom_2448_b${betastr}_m${massstr}${FSUF}}
 mkdir -p "${OUTDIR}"
 
 LATT="24.24.24.48"
@@ -94,7 +103,7 @@ while [ $# -gt 0 ]; do
 done
 
 echo "--start " "$(date)" "$(date +%s)"
-echo "ensemble=${cfgfilename}  M5_EXPECT=${M5_EXPECT}  sinks=[point ${SINKS}]  ncheck=${NCHECK}  NSLOTS=${NSLOTS}"
+echo "ensemble=${cfgfilename}  frame=${FRAME:-0}  M5_EXPECT=${M5_EXPECT}  sinks=[point ${SINKS}]  ncheck=${NCHECK}  NSLOTS=${NSLOTS}"
 echo "dumps  = ${DUMP_SM} (set0)  ${DUMP_PT} (set1)"
 echo "outdir = ${OUTDIR}"
 

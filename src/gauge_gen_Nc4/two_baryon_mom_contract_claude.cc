@@ -24,6 +24,10 @@
  *   Grid: P. Boyle et al., arXiv:1512.03487.
  * Plan: two_baryon_irrep_ops_impl_plan_claude.md (this directory).
  *
+ * Source frames (Chunk 6, 2026-12-16): the corner geometry may be translated (dumper --origin x y z t).
+ * The origin is read from the records; fixed-point sink corners are translated with it, and every output
+ * series is written in t - t_origin (no sign: 4- and 8-quark operators, (-1)^4 under the AP time wrap).
+ *
  * CLI:
  *   --src <file.prop.lime>   repeatable, one per source set (set index = order)
  *   --out <file.h5>
@@ -222,6 +226,7 @@ public:
     std::vector<int>,    sinkNiter,
     std::vector<int>,    subsetFlat,      // 4*70
     std::vector<double>, subsetSign,      // 70
+    std::vector<int>,    origin,          // source frame origin (x,y,z,t); outputs are in t - t_origin
     double,              checkMaxRel);    // per-site Laplace self-check
 };
 
@@ -264,6 +269,28 @@ static Coordinate cornerCoord(int corner, int t, const Coordinate &latt)
   }
   X[Tdir] = t;
   return X;
+}
+
+// Sink corner c of the frame with spatial origin o (2026-12-16, Chunk 6): o + {0, L/2}^3 mod L.
+static Coordinate cornerCoordO(int corner, int t, const Coordinate &latt, const std::vector<int> &o)
+{
+  Coordinate X(Nd, 0);
+  for(int mu=0; mu<3; mu++){
+    X[mu] = (o[mu] + ((corner>>mu)&1) * (latt[mu]/2)) % latt[mu];
+  }
+  X[Tdir] = t;
+  return X;
+}
+
+// Time relative to the source time: out[t] = v[(t + t0) mod T].
+static std::vector<ComplexD> rollT(const std::vector<ComplexD> &v, int t0)
+{
+  int T = v.size();
+  std::vector<ComplexD> out(T);
+  for(int t=0; t<T; t++){
+    out[t] = v[(t + t0) % T];
+  }
+  return out;
 }
 
 static void writeCorr(Hdf5Writer &WR, const std::string &name, const std::vector<ComplexD> &v)
@@ -350,6 +377,22 @@ int main(int argc, char ** argv)
                 << " norm2=" << norm2(q00[s][i]) << std::endl;
     }
   }
+
+  // Source frame origin (Chunk 6): corner 0 of set 0; every corner of every set must be origin + offset.
+  std::vector<int> origin(Nd, 0);
+  for(int mu=0; mu<Nd; mu++){
+    origin[mu] = recs[0][0].srcCoord[mu];
+  }
+  for(int s=0; s<nSet; s++){
+    for(int i=0; i<n_src; i++){
+      Coordinate X = cornerCoordO(i, origin[Tdir], latt, origin);
+      for(int mu=0; mu<Nd; mu++){
+        assert( recs[s][i].srcCoord[mu] == X[mu] && "source records do not form one translated corner frame" );
+      }
+    }
+  }
+  std::cout << GridLogMessage << "source frame origin = (" << origin[0] << "," << origin[1] << ","
+            << origin[2] << "," << origin[3] << "); outputs in t - " << origin[3] << std::endl;
 
   // Gauge field only if a smeared sink is requested.
   std::vector<LatticeColourMatrix> U;
@@ -498,13 +541,16 @@ int main(int argc, char ** argv)
               }
             }
             ComplexD ref = POW24_4 * detLeibniz(Q);
-            RealD scale = abs(ref);
-            if( scale == 0.0 ) scale = 1.0;
+            // RealD scale = abs(ref);
+            // if( scale == 0.0 ) scale = 1.0;
+            // natural scale (2026-12-16): sum_S |D_S(x1) D_Sbar(x2)|, so exact zeros are not compared to noise
+            RealD scale = 0.0;
+            for(int iS=0; iS<TwoBaryonBlocks::nsub; iS++){
+              scale += abs(peekD[iS][kk]) * abs(peekD[blocks.comp[iS]][nck + kk]);
+            }
+            scale = POW24_4 * scale + 1e-300;
             RealD rel = abs(lap - ref) / scale;
             bool same = ( kk == nck - 1 );   // last check pair has x1 == x2
-            if( same ){
-              rel = abs(lap) / (abs(POW24_4 * peekD[0][kk] * peekD[TwoBaryonBlocks::nsub-1][kk]) + 1e-300);
-            }
             checkMaxRel = std::max(checkMaxRel, rel);
             std::cout << GridLogMessage << "CHECK pair(" << a << "," << b << ") site " << kk
                       << (same ? " (x1==x2, expect 0)" : "")
@@ -562,7 +608,8 @@ int main(int argc, char ** argv)
       for(int Y=0; Y<n_src; Y++){
         for(int c=0; c<n_src; c++){
           for(int t=0; t<T; t++){
-            blk[Y][c][t] = colourBlockAt(qk[Y], cornerCoord(c, t, latt));
+            // blk[Y][c][t] = colourBlockAt(qk[Y], cornerCoord(c, t, latt));
+            blk[Y][c][t] = colourBlockAt(qk[Y], cornerCoordO(c, t, latt, origin));   // frame-translated sink
           }
         }
       }
@@ -581,19 +628,21 @@ int main(int argc, char ** argv)
           if( k == 0 && s == 0 && ip == 0 ){
             CMat Q(8, std::vector<ComplexD>(8));
             ComplexD Q8[64];
-            assembleQ8(blk[a][cc][1], blk[b][cc][1], blk[a][dd][1], blk[b][dd][1], Q8);
+            int tc = (origin[Tdir] + 1) % T;    // t - t_origin = 1
+            assembleQ8(blk[a][cc][tc], blk[b][cc][tc], blk[a][dd][tc], blk[b][dd][tc], Q8);
             for(int r=0; r<8; r++){
               for(int c=0; c<8; c++){
                 Q[r][c] = Q8[8*r + c];
               }
             }
             ComplexD ref = POW24_4 * detLeibniz(Q);
-            RealD scale = abs(ref);
-            if( scale == 0.0 ) scale = 1.0;
-            RealD rel = abs(Cfp[k][s][i][ip][1] - ref) / scale;
+            // RealD scale = abs(ref);
+            // if( scale == 0.0 ) scale = 1.0;
+            RealD scale = POW24_4 * blocks.HostDet8AbsSum(Q8) + 1e-300;   // natural scale (2026-12-16)
+            RealD rel = abs(Cfp[k][s][i][ip][tc] - ref) / scale;
             checkMaxRel = std::max(checkMaxRel, rel);
             std::cout << GridLogMessage << "CHECK fixed-point snk(" << cc << "," << dd
-                      << ") t=1 laplace " << Cfp[k][s][i][ip][1] << " leibniz " << ref
+                      << ") t-t0=1 laplace " << Cfp[k][s][i][ip][tc] << " leibniz " << ref
                       << " rel " << rel << std::endl;
           }
         }
@@ -610,10 +659,12 @@ int main(int argc, char ** argv)
   // Print the anchored body-diagonal P = 0 and fixed-point series of the point sink.
   for(int ip=0; ip<nPair; ip++){
     if( pairs[ip][0] == 0 && pairs[ip][1] == 7 ){
+      std::vector<ComplexD> p0r = rollT(C0[0][0][ip], origin[Tdir]);
+      std::vector<ComplexD> fpr = rollT(Cfp[0][0][2][ip], origin[Tdir]);
       for(int t=0; t<T; t++){
-        std::cout << GridLogMessage << "  set0 pair(0,7) t " << t
-                  << " C2Bp0 " << C0[0][0][ip][t]
-                  << " C2Bfp(0,7) " << Cfp[0][0][2][ip][t] << std::endl;
+        std::cout << GridLogMessage << "  set0 pair(0,7) t-t0 " << t
+                  << " C2Bp0 " << p0r[t]
+                  << " C2Bfp(0,7) " << fpr[t] << std::endl;
       }
     }
   }
@@ -659,6 +710,7 @@ int main(int argc, char ** argv)
       }
       meta.subsetSign.push_back(blocks.sign[iS]);
     }
+    meta.origin = origin;
     meta.checkMaxRel = checkMaxRel;
     write(*WR, std::string("meta"), meta);
 
@@ -667,21 +719,21 @@ int main(int argc, char ** argv)
         for(int ip=0; ip<nPair; ip++){
           std::ostringstream nm;
           nm << "C2Bp0_sk" << k << "_set" << s << "_pair" << pairs[ip][0] << pairs[ip][1];
-          writeCorr(*WR, nm.str(), C0[k][s][ip]);
+          writeCorr(*WR, nm.str(), rollT(C0[k][s][ip], origin[Tdir]));
         }
         for(int i=0; i<nSnkFp; i++){
           for(int ip=0; ip<nPair; ip++){
             std::ostringstream nm;
             nm << "C2Bfp_sk" << k << "_snk" << snkFp[i][0] << snkFp[i][1]
                << "_set" << s << "_pair" << pairs[ip][0] << pairs[ip][1];
-            writeCorr(*WR, nm.str(), Cfp[k][s][i][ip]);
+            writeCorr(*WR, nm.str(), rollT(Cfp[k][s][i][ip], origin[Tdir]));
           }
         }
         for(int Y=0; Y<n_src; Y++){
           if( pairMode == "anchored" && Y != 0 && Y != 1 && Y != 3 && Y != 7 ) continue;
           std::ostringstream nm;
           nm << "CB_sk" << k << "_set" << s << "_corner" << Y;
-          writeCorr(*WR, nm.str(), CB[k][s][Y]);
+          writeCorr(*WR, nm.str(), rollT(CB[k][s][Y], origin[Tdir]));
         }
       }
     }

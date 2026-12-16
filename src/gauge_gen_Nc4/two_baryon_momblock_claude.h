@@ -204,6 +204,27 @@ public:
     }
     return det;
   }
+
+  // Natural size of det Q8 for self-checks: sum_S |D_S| |D_Sbar| (the Laplace terms before their
+  // cancellation). A det that is exactly 0 (e.g. free field, x1 == x2) is then compared against a
+  // non-zero scale instead of against rounding noise (2026-12-16).
+  RealD HostDet8AbsSum(const ComplexD *Q8) const
+  {
+    RealD acc = 0.0;
+    for(int iS=0; iS<nsub; iS++){
+      ComplexD M1[16];
+      ComplexD M2[16];
+      int jS = comp[iS];
+      for(int i=0; i<4; i++){
+        for(int j=0; j<4; j++){
+          M1[4*i+j] = Q8[8*i     + subset[iS][j]];
+          M2[4*i+j] = Q8[8*(i+4) + subset[jS][j]];
+        }
+      }
+      acc += abs(Det4Block(M1)) * abs(Det4Block(M2));
+    }
+    return acc;
+  }
 };
 
 NAMESPACE_END(Grid);
