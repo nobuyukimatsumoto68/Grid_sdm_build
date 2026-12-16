@@ -247,10 +247,33 @@ int main(int argc, char ** argv)
   RealD smearWidth = 3.0;
   int   smearNiter = 40;
   bool  rottest    = false;
+  // Source frame origin (2026-12-16, plan two_baryon_irrep_ops_impl_plan_claude.md Chunk 6):
+  // "--origin x y z t" translates the whole 8-corner geometry, corners = origin + {0, L_mu/2}^3
+  // (mod L) on time slice t. Default 0 0 0 0 = the original corner set at t_src = 0.
+  std::vector<int> origin(Nd, 0);
   for(int i=0; i<argc; i++){
     if( std::string(argv[i]) == "--width" )   smearWidth = stod(argv[i+1]);
     if( std::string(argv[i]) == "--niter" )   smearNiter = std::stoi(argv[i+1]);
     if( std::string(argv[i]) == "--rottest" ) rottest = true;
+    if( std::string(argv[i]) == "--origin" ){
+      assert( i + Nd < argc && "--origin needs 4 integers x y z t" );
+      for(int mu=0; mu<Nd; mu++){
+        origin[mu] = std::stoi(argv[i+1+mu]);
+      }
+    }
+  }
+  for(int mu=0; mu<Nd; mu++){
+    origin[mu] = ((origin[mu] % latt[mu]) + latt[mu]) % latt[mu];
+  }
+  std::cout << GridLogMessage << "source frame origin = (" << origin[0] << "," << origin[1] << ","
+            << origin[2] << "," << origin[3] << ")" << std::endl;
+  // Cold mode writes the hardcoded ColdConfig.prop.lime; a non-zero origin gets its own name so the
+  // frame-0 cold reference is not overwritten.
+  if( config == "ColdConfig" && (origin[0] || origin[1] || origin[2] || origin[3]) ){
+    std::ostringstream on;
+    on << "ColdConfig.o" << origin[0] << "_" << origin[1] << "_" << origin[2] << "_" << origin[3] << ".prop.lime";
+    outfile = on.str();
+    std::cout << GridLogMessage << "cold + origin: output renamed to " << outfile << std::endl;
   }
   std::cout << GridLogMessage << "Gaussian source: width = " << smearWidth
             << " (non-overlap ceiling L/4 = " << latt[0]/4.0 << "), niter = " << smearNiter
@@ -290,14 +313,17 @@ int main(int argc, char ** argv)
     }
   }
 
-  // (a) 8 corners: spatial coords from the low 3 bits of the source index, t = 0.
+  // (a) 8 corners: spatial coords from the low 3 bits of the source index, t = 0
+  //     (shifted by the frame origin, --origin; default 0 0 0 0).
   std::vector<Coordinate> srcPts(n_src, Coordinate(Nd, 0));
   for(int i=0; i<n_src; i++){
     for(int mu=0; mu<3; mu++){
       int bit = (i >> mu) & 1;
-      srcPts[i][mu] = bit * (latt[mu] / 2);
+      // srcPts[i][mu] = bit * (latt[mu] / 2);
+      srcPts[i][mu] = (origin[mu] + bit * (latt[mu] / 2)) % latt[mu];
     }
-    srcPts[i][Tdir] = 0;
+    // srcPts[i][Tdir] = 0;
+    srcPts[i][Tdir] = origin[Tdir];
     std::cout << GridLogMessage << "source " << i << " = ("
               << srcPts[i][0] << "," << srcPts[i][1] << ","
               << srcPts[i][2] << "," << srcPts[i][3] << ")" << std::endl;
