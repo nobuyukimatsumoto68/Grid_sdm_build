@@ -21,12 +21,13 @@
 # Build first (ON tuolumne, after pulling the new files):
 #   cd ${ROOT}/Grid_sdm_build && source ${ROOT}/env.sh
 #   GRID=${ROOT}/build ./compile_two_baryon_claude.sh two_baryon_mom_contract_claude.cc
-# Submit yourself (validation first: m0.4 lat.1000, compare with the local run; then the sets):
-#   flux batch --env=ENS=m0p4000 --env=CLIST=1000 -q pdebug -N 1 -n 4 -t 30m run_two_baryon_mom_flux_claude.sh
-#   flux batch --env=ENS=m0p4000 run_two_baryon_mom_flux_claude.sh
+# Submit yourself (ENS is required):
+#   (one-config pdebug validation DONE 2026-12-15 on m0.4 lat.1000 at M5 1.5 -- not needed again; binary unchanged)
+#   m0.1 / m0.4 (after the M5 1.8 re-dump; afterok on BOTH re-dump jobs of the ensemble):
+#   flux batch --env=ENS=m0p4000 --dependency=afterok:<smeared id> --dependency=afterok:<point id> run_two_baryon_mom_flux_claude.sh
 #   flux batch --env=ENS=m0p3000 ... ; --env=ENS=m0p2000 ...
 #   m0p1000 / m0p4000 only after the M5=1.8 re-dump (test/run_two_baryon_redump/); pass --env explicitly,
-#   the default ENS is m0p4000. Dumps whose stored M5 != sea M5 are skipped.
+#   ENS has NO default (job exits if unset). Dumps whose stored M5 != sea M5 are skipped.
 #FLUX: -t 120m
 #FLUX: --output=two_baryon_mom_{{id}}.out
 #FLUX: -q pbatch
@@ -48,13 +49,14 @@ SRCDIR=${ROOT}/Grid_sdm_build/src/gauge_gen_Nc4
 APP=${SRCDIR}/bin/two_baryon_mom_contract_claude
 
 # ---------------- ensemble (ONE per job): the 4 heavy ensembles with 8-corner q00 dumps ----------------
-ENS=${ENS:-m0p4000}
+# ENS=${ENS:-m0p4000}
+ENS=${ENS:-none}   # no default (2026-12-15): an unset ENS must not silently run m0p4000
 case "${ENS}" in
     *m0p1*|*10p865*)  betastr=10p865; massstr=0p1000 ;;
     *m0p2*|*10p990*)  betastr=10p990; massstr=0p2000 ;;
     *m0p3*|*11p035*)  betastr=11p035; massstr=0p3000 ;;
     *m0p4*|*11p045*)  betastr=11p045; massstr=0p4000 ;;
-    *) echo "ERROR: ENS='${ENS}' not one of m0p1000/m0p2000/m0p3000/m0p4000" >&2; exit 1 ;;
+    *) echo "ERROR: ENS='${ENS}' not one of m0p1000/m0p2000/m0p3000/m0p4000 (pass --env=ENS=...)" >&2; exit 1 ;;
 esac
 cfgfilename=conf_nc4nf1_2448_b${betastr}_m${massstr}
 LUSTRE=/p/lustre5/matsumoto5
