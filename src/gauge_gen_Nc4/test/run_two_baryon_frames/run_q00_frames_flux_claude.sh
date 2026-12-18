@@ -122,6 +122,13 @@ for i in ${CLIST}; do
         org=$(grep -a -m1 -o 'source frame origin = ([^)]*)' "${log}" | head -1)
         echo "  wrote ${out}  M5=${m5w}  records=${nrec}  ${org}"
         nwritten=$(( nwritten + 1 ))
+        # guard (2026-12-16 incident: a stale binary ignored --origin and re-solved frame 0): the dumper must
+        # report the requested origin, else stop the job before more configs are wasted
+        if [ "${org}" != "source frame origin = (${OX},${OY},${OZ},${OT})" ]; then
+            echo "ERROR: dumper reports '${org}', expected origin (${OX},${OY},${OZ},${OT}): stale binary? Rebuild; job stopped." >&2
+            echo "ERROR: wrong-origin file ${out} must be moved aside (mv -n) before resubmitting." >&2
+            exit 1
+        fi
     else
         echo "  FAILED / not written: config ${i} (see ${log})"
     fi
