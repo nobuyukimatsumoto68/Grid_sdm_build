@@ -27,6 +27,7 @@
 #   flux batch --env=ENS=m0p4000 --dependency=afterok:<smeared id> --dependency=afterok:<point id> run_two_baryon_mom_flux_claude.sh
 #   flux batch --env=ENS=m0p3000 ... ; --env=ENS=m0p2000 ...
 #   frames (after run_q00_frames_flux_claude.sh): flux batch --env=ENS=m0p3000 --env=FRAME=o0_0_0_24 run_two_baryon_mom_flux_claude.sh
+#   cross-frame (frame 0 x frame (6,0,0,0)): flux batch --env=ENS=m0p3000 --env=FRAMEB=o6_0_0_0 run_two_baryon_mom_flux_claude.sh
 #   m0p1000 / m0p4000 only after the M5=1.8 re-dump (test/run_two_baryon_redump/); pass --env explicitly,
 #   ENS has NO default (job exits if unset). Dumps whose stored M5 != sea M5 are skipped.
 #FLUX: -t 120m
@@ -84,6 +85,20 @@ FSUF=""
 # OUTDIR=${OUTDIR:-${LUSTRE}/obs_twobaryon_mom_2448_b${betastr}_m${massstr}}
 DUMP_SM=${DUMP_SM:-${LUSTRE}/two_baryon_2448_b${betastr}_m${massstr}${FSUF}}
 DUMP_PT=${DUMP_PT:-${LUSTRE}/two_baryon_2448_b${betastr}_m${massstr}_point${FSUF}}
+# CROSS-FRAME mode (2026-12-18): FRAMEB=o<x>_<y>_<z>_<t> (or "0" for frame 0) pairs corners of FRAME (A) with corners of
+# FRAMEB (B); same source time slice required; output obs_twobaryon_mom_2448_<ens>_x<A>_<B>/ (A tag "o0_0_0_0" for frame 0).
+FRAMEB=${FRAMEB:-}
+XARGS_B=""
+if [ -n "${FRAMEB}" ]; then
+    FSUFB=""
+    [ "${FRAMEB}" != "0" ] && FSUFB="_${FRAMEB}"
+    DUMP_SM_B=${LUSTRE}/two_baryon_2448_b${betastr}_m${massstr}${FSUFB}
+    DUMP_PT_B=${LUSTRE}/two_baryon_2448_b${betastr}_m${massstr}_point${FSUFB}
+    ATAG=${FRAME:-o0_0_0_0}
+    BTAG=${FRAMEB}
+    [ "${BTAG}" = "0" ] && BTAG=o0_0_0_0
+    OUTDIR=${LUSTRE}/obs_twobaryon_mom_2448_b${betastr}_m${massstr}_x${ATAG}_${BTAG}
+fi
 OUTDIR=${OUTDIR:-${LUSTRE}/obs_twobaryon_mom_2448_b${betastr}_m${massstr}${FSUF}}
 mkdir -p "${OUTDIR}"
 
@@ -133,6 +148,14 @@ for dump in ${dumps}; do
     if [ ! -f "${dumppt}" ]; then echo "  WARN no point dump, skip idx ${idx}: ${dumppt}"; continue; fi
     if [ ! -f "${gauge}" ];  then echo "  WARN no gauge config, skip idx ${idx}: ${gauge}"; continue; fi
     if [ -s "${out}" ];      then echo "  SKIP (exists): ${out}"; continue; fi
+    XARGS_B=""
+    if [ -n "${FRAMEB}" ]; then
+        if [ ! -f "${DUMP_SM_B}/${base}" ] || [ ! -f "${DUMP_PT_B}/${base}" ]; then
+            echo "  WARN no frame-B dumps, skip idx ${idx}: ${DUMP_SM_B}/${base}"
+            continue
+        fi
+        XARGS_B="--srcB ${DUMP_SM_B}/${base} --srcB ${DUMP_PT_B}/${base}"
+    fi
     m5sm=$(grep -a -m1 -o '<M5>[^<]*' "${dump}" | head -1 | cut -c5-)
     m5pt=$(grep -a -m1 -o '<M5>[^<]*' "${dumppt}" | head -1 | cut -c5-)
     if [ "${m5sm}" != "${M5_EXPECT}" ] || [ "${m5pt}" != "${M5_EXPECT}" ]; then
@@ -144,7 +167,7 @@ for dump in ${dumps}; do
     # one task, one GCD; rename the finished file only if the binary exited cleanly
     ( flux run -n1 -g1 \
         "${APP}" --src "${dump}" --src "${dumppt}" --out "${tmp}" \
-        --config "${gauge}" ${SINKARGS} --pairs all --check "${NCHECK}" \
+        --config "${gauge}" ${SINKARGS} --pairs all --check "${NCHECK}" ${XARGS_B} \
         ${PARAMS_GRID} > "${log}" 2>&1 \
       && mv "${tmp}" "${out}" \
       || echo "  FAILED config ${idx} (see ${log})" ) &

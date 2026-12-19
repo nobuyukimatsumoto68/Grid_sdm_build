@@ -35,6 +35,8 @@
  *   --sink-smear <w> <N>     repeatable; each adds one smeared sink kind
  *   --pairs all|anchored     source pairs (default all = 28; anchored = {0,1},{0,3},{0,7})
  *   --check <n>              per-site Laplace self-check at n random site pairs (default 4)
+ *   --srcB <file.prop.lime>  CROSS-FRAME mode (2026-12-18): frame-B q00 per source set (same order as --src);
+ *                            writes C2Bx_sk<k>_set<s>_A<a>_B<b> (64 pairs), CBA_/CBB_ single baryons; same t0 needed
  *   --brute                  P = 0 vs brute-force double sink sum (host LU), pairs (0,1),(0,7)
  *                            of set 0, every sink kind; pair (a,a) = 0. Small lattices only.
  */
@@ -227,6 +229,7 @@ public:
     std::vector<int>,    subsetFlat,      // 4*70
     std::vector<double>, subsetSign,      // 70
     std::vector<int>,    origin,          // source frame origin (x,y,z,t); outputs are in t - t_origin
+    std::vector<int>,    originB,         // CROSS-FRAME mode: origin of frame B (= origin when not cross)
     double,              checkMaxRel);    // per-site Laplace self-check
 };
 
@@ -311,6 +314,7 @@ int main(int argc, char ** argv)
   // CLI
   // ------------------------------------------------------------------
   std::vector<std::string> srcFiles;
+  std::vector<std::string> srcFilesB;      // CROSS-FRAME mode (2026-12-18): frame-B q00 files, same set order as --src
   std::string outfile = "ColdConfig.mom.h5";
   std::string configFile;
   std::vector<RealD> sinkWidth;   // per sink kind; kind 0 = point sink
@@ -323,6 +327,7 @@ int main(int argc, char ** argv)
   for(int i=0; i<argc; i++){
     std::string arg(argv[i]);
     if( arg == "--src" )    srcFiles.push_back(argv[i+1]);
+    if( arg == "--srcB" )   srcFilesB.push_back(argv[i+1]);
     if( arg == "--out" )    outfile = argv[i+1];
     if( arg == "--config" ) configFile = argv[i+1];
     if( arg == "--pairs" )  pairMode = argv[i+1];
@@ -393,6 +398,41 @@ int main(int argc, char ** argv)
   }
   std::cout << GridLogMessage << "source frame origin = (" << origin[0] << "," << origin[1] << ","
             << origin[2] << "," << origin[3] << "); outputs in t - " << origin[3] << std::endl;
+
+  // CROSS-FRAME mode (2026-12-18, plan Chunk 6): second frame B with the same source sets, all 64 pairs
+  // (corner a of frame A, corner b of frame B) at P = 0; direct term 576 C_B^{A,a} C_B^{B,b}. Both frames must
+  // share the source time slice (equal-time two-baryon source).
+  bool cross = !srcFilesB.empty();
+  std::vector<std::vector<LatticeColourMatrix>> q00B;
+  std::vector<std::vector<PropRecord>>          recsB;
+  std::vector<int> originB = origin;
+  if( cross ){
+    assert( (int)srcFilesB.size() == nSet && "--srcB must be given once per --src (same set order)" );
+    q00B.resize(nSet);
+    recsB.resize(nSet);
+    for(int s=0; s<nSet; s++){
+      readQ00Set(srcFilesB[s], UGrid, UGridF, q00B[s], recsB[s]);
+      assert( recsB[s][0].smearWidth == recs[s][0].smearWidth && "frame A/B source sets differ in smearing" );
+    }
+    for(int mu=0; mu<Nd; mu++){
+      originB[mu] = recsB[0][0].srcCoord[mu];
+    }
+    assert( originB[Tdir] == origin[Tdir] && "cross-frame pairs need the same source time slice" );
+    for(int s=0; s<nSet; s++){
+      for(int i=0; i<n_src; i++){
+        Coordinate X = cornerCoordO(i, originB[Tdir], latt, originB);
+        for(int mu=0; mu<Nd; mu++){
+          assert( recsB[s][i].srcCoord[mu] == X[mu] && "frame-B records do not form one translated corner frame" );
+        }
+      }
+    }
+    std::cout << GridLogMessage << "CROSS-FRAME mode: frame B origin = (" << originB[0] << "," << originB[1] << ","
+              << originB[2] << "," << originB[3] << "), 64 pairs (A corner, B corner)" << std::endl;
+  }
+  // cross results [kind][set][a*8+b][t], single baryon of frame A / B [kind][set][corner][t]
+  std::vector<std::vector<std::vector<std::vector<ComplexD>>>> C0x;
+  std::vector<std::vector<std::vector<std::vector<ComplexD>>>> CBA;
+  std::vector<std::vector<std::vector<std::vector<ComplexD>>>> CBBx;
 
   // Gauge field only if a smeared sink is requested.
   std::vector<LatticeColourMatrix> U;
@@ -487,6 +527,63 @@ int main(int argc, char ** argv)
         if( k > 0 ){
           CovariantSmearing<PeriodicGimplD>::GaussianSmear(U, qk[Y], sinkWidth[k], sinkNiter[k], Tdir);
         }
+      }
+
+      // ---- CROSS-FRAME mode: 64 pairs (A corner a, B corner b), P = 0 sink, then skip the same-frame sections ----
+      if( cross ){
+        if( (int)C0x.size() < nSinkKind ){
+          C0x.resize(nSinkKind);
+          CBA.resize(nSinkKind);
+          CBBx.resize(nSinkKind);
+        }
+        if( C0x[k].empty() ){
+          C0x[k].assign(nSet, std::vector<std::vector<ComplexD>>(n_src * n_src));
+          CBA[k].assign(nSet, std::vector<std::vector<ComplexD>>(n_src, std::vector<ComplexD>(T)));
+          CBBx[k].assign(nSet, std::vector<std::vector<ComplexD>>(n_src, std::vector<ComplexD>(T)));
+        }
+        std::vector<LatticeColourMatrix> qkB(n_src, LatticeColourMatrix(UGrid));
+        for(int Y=0; Y<n_src; Y++){
+          qkB[Y] = q00B[s][Y];
+          if( k > 0 ){
+            CovariantSmearing<PeriodicGimplD>::GaussianSmear(U, qkB[Y], sinkWidth[k], sinkNiter[k], Tdir);
+          }
+        }
+        for(int a=0; a<n_src; a++){
+          for(int b=0; b<n_src; b++){
+            std::vector<std::vector<ComplexD>> Dt;
+            blocks.P0Sums(qk[a], qkB[b], D, T, Dt, nullptr, nullptr);
+            C0x[k][s][a * n_src + b] = blocks.AssembleP0(Dt);
+            if( b == 0 ){
+              for(int t=0; t<T; t++){
+                CBA[k][s][a][t] = 24.0 * Dt[0][t];
+              }
+            }
+            if( a == 0 ){
+              for(int t=0; t<T; t++){
+                CBBx[k][s][b][t] = 24.0 * Dt[TwoBaryonBlocks::nsub-1][t];
+              }
+            }
+          }
+        }
+        if( doBrute && s == 0 ){
+          for(int b=0; b<n_src; b += 7){
+            std::vector<ComplexD> ref = BruteP0(qk[0], qkB[b], latt);
+            RealD refMax = 0.0;
+            for(int t=0; t<T; t++){
+              refMax = std::max(refMax, (RealD)abs(ref[t]));
+            }
+            RealD rel = 0.0;
+            for(int t=0; t<T; t++){
+              rel = std::max(rel, (RealD)(abs(C0x[k][s][b][t] - ref[t]) / refMax));
+            }
+            checkMaxRel = std::max(checkMaxRel, rel);
+            std::cout << GridLogMessage << "BRUTE cross kind " << k << " pair(A0,B" << b << ") max rel/max = " << rel << std::endl;
+          }
+        }
+        RealD t1x = usecond();
+        std::cout << GridLogMessage << "CROSS sink kind " << k << " set " << s << ": 64 pairs done in "
+                  << (t1x - t0) / 1.0e6 << " s" << std::endl;
+        continue;
       }
 
       // ---- P = 0 sink via baryon blocks ----
@@ -656,7 +753,10 @@ int main(int argc, char ** argv)
   std::cout << GridLogMessage << "SELF-CHECK max rel = " << checkMaxRel
             << ( checkMaxRel < 1.0e-8 ? "  PASSED" : "  FAILED" ) << std::endl;
 
-  // Print the anchored body-diagonal P = 0 and fixed-point series of the point sink.
+  // Print the anchored body-diagonal P = 0 and fixed-point series of the point sink (same-frame mode only).
+  if( cross ){
+    nPair = 0;
+  }
   for(int ip=0; ip<nPair; ip++){
     if( pairs[ip][0] == 0 && pairs[ip][1] == 7 ){
       std::vector<ComplexD> p0r = rollT(C0[0][0][ip], origin[Tdir]);
@@ -711,10 +811,34 @@ int main(int argc, char ** argv)
       meta.subsetSign.push_back(blocks.sign[iS]);
     }
     meta.origin = origin;
+    meta.originB = originB;
     meta.checkMaxRel = checkMaxRel;
     write(*WR, std::string("meta"), meta);
 
-    for(int k=0; k<nSinkKind; k++){
+    if( cross ){
+      // C2Bx_sk<k>_set<s>_A<a>_B<b>: P = 0 sink, source baryons at corner a of frame A and corner b of frame B;
+      // CBA_/CBB_sk<k>_set<s>_corner<Y>: single baryon p = 0 of frame A / B (direct term = 576 CBA^a CBB^b / 24^2 x 24^2).
+      for(int k=0; k<nSinkKind; k++){
+        for(int s=0; s<nSet; s++){
+          for(int a=0; a<n_src; a++){
+            for(int b=0; b<n_src; b++){
+              std::ostringstream nm;
+              nm << "C2Bx_sk" << k << "_set" << s << "_A" << a << "_B" << b;
+              writeCorr(*WR, nm.str(), rollT(C0x[k][s][a * n_src + b], origin[Tdir]));
+            }
+          }
+          for(int Y=0; Y<n_src; Y++){
+            std::ostringstream na;
+            na << "CBA_sk" << k << "_set" << s << "_corner" << Y;
+            writeCorr(*WR, na.str(), rollT(CBA[k][s][Y], origin[Tdir]));
+            std::ostringstream nbb;
+            nbb << "CBB_sk" << k << "_set" << s << "_corner" << Y;
+            writeCorr(*WR, nbb.str(), rollT(CBBx[k][s][Y], origin[Tdir]));
+          }
+        }
+      }
+    }
+    for(int k=0; k<nSinkKind && !cross; k++){
       for(int s=0; s<nSet; s++){
         for(int ip=0; ip<nPair; ip++){
           std::ostringstream nm;
