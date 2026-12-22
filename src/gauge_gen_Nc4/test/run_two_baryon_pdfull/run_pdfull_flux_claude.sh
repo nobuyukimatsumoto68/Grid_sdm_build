@@ -26,9 +26,13 @@
 #     flux batch --env=ENS=m0p3000 --env=SRC=smeared --env=CONF_MAX=4440 run_pdfull_flux_claude.sh
 #     flux batch --env=ENS=m0p3000 --env=SRC=smeared --env=CONF_MIN=4520 run_pdfull_flux_claude.sh
 #   (resubmit the same line to continue after the wall)
+#   CHAINS (2026-12-22, fewer jobs): SRC=both does point then smeared in one job; submit K links tied with
+#   --dependency=afterany (each link skips finished configs), e.g. near frame m0.3 in 4 links:
+#     J=$(flux batch --env=ENS=m0p3000 --env=SRC=both --env=ORIGIN="6 0 0 0" run_pdfull_flux_claude.sh)
+#     J=$(flux batch --dependency=afterany:$J --env=ENS=m0p3000 --env=SRC=both --env=ORIGIN="6 0 0 0" run_pdfull_flux_claude.sh)
 #   NEAR-POINT FRAME (2026-12-22, after the dumper rebuild with --origin): add --env=ORIGIN="6 0 0 0"
 #     -> out two_baryon_pdfull_2448_<ens>[_point]_o6_0_0_0/
-#FLUX: -t 270m
+#FLUX: -t 240m
 #FLUX: --output=pdfull_{{id}}.out
 #FLUX: -q pbatch
 #FLUX: -N 4
@@ -60,12 +64,18 @@ cfgfilename=conf_nc4nf1_2448_b${betastr}_m${massstr}
 CFGPATH=${CFGPATH:-/p/lustre5/matsumoto5/conf_nc4nf1_2448/${cfgfilename}}
 
 # ---------------- source type (REQUIRED): smeared (= q00 production w3/N40) or point ----------------
+# SRC=both (2026-12-22, fewer jobs): point then smeared in ONE job, each into its own out dir.
 SRC=${SRC:-none}
 case "${SRC}" in
-    smeared) W=3.0; N=40; TAG="" ;;
-    point)   W=0.0; N=0;  TAG="_point" ;;
-    *) echo "ERROR: SRC='${SRC}': smeared | point (pass --env=SRC=...)" >&2; exit 1 ;;
+    smeared) SRCLIST="smeared" ;;
+    point)   SRCLIST="point" ;;
+    both)    SRCLIST="point smeared" ;;
+    *) echo "ERROR: SRC='${SRC}': smeared | point | both (pass --env=SRC=...)" >&2; exit 1 ;;
 esac
+if [ "${SRC}" = "both" ] && [ -n "${OUTDIR:-}" ]; then
+    echo "ERROR: OUTDIR override needs a single SRC" >&2
+    exit 1
+fi
 NSRC=${NSRC:-8}
 
 # Source frame (2026-12-22, near points): ORIGIN="x y z t" -> --origin x y z t, out dir suffix _o<x>_<y>_<z>_<t>.
@@ -84,9 +94,6 @@ if [ -n "${ORIGIN}" ]; then
     OARGS="--origin ${OX} ${OY} ${OZ} ${OT}"
 fi
 
-# OUTDIR=${OUTDIR:-/p/lustre5/matsumoto5/two_baryon_pdfull_2448_b${betastr}_m${massstr}${TAG}}
-OUTDIR=${OUTDIR:-/p/lustre5/matsumoto5/two_baryon_pdfull_2448_b${betastr}_m${massstr}${TAG}${FSUF}}
-mkdir -p "${OUTDIR}"
 
 # ---------------- config set (= the q00 frame-0 dump configs) ----------------
 CONF_MIN=${CONF_MIN:-${CMIN_DEF}}
@@ -107,8 +114,6 @@ LATT="24.24.24.48"
 MPIGRID="2.2.2.2"
 SPLIT="1 1 1 2"
 OPTIONS="--decomposition --comms-concurrent --comms-overlap --debug-mem --shm 2048 --shm-mpi 1"
-PARAMS_GRID="--grid ${LATT} --mpi ${MPIGRID} --split ${SPLIT} --width ${W} --niter ${N} --nsrc ${NSRC} --threads 8 --accelerator-threads 8 ${OPTIONS}"
-PARAMS_GRID="${PARAMS_GRID} ${OARGS}"
 
 if [ ! -x "${APP}" ]; then
     echo "ERROR: binary not found/executable: ${APP} -- build on tuolumne first" >&2
@@ -124,9 +129,8 @@ if [ -n "${ORIGIN}" ]; then
 fi
 
 echo "--start " "$(date)" "$(date +%s)"
-echo "ensemble = ${cfgfilename}  (M5=${M5}, mass=${mass})   src=${SRC} W=${W} N=${N}  nsrc=${NSRC}  origin=${ORIGIN:-0}  nodes=${NNODES} mpi=${MPIGRID} split=${SPLIT}"
+echo "ensemble = ${cfgfilename}  (M5=${M5}, mass=${mass})   src=${SRCLIST}  nsrc=${NSRC}  origin=${ORIGIN:-0}  nodes=${NNODES} mpi=${MPIGRID} split=${SPLIT}"
 echo "cfgdir   = ${CFGPATH}"
-echo "outdir   = ${OUTDIR}"
 echo "configs  = ${CLIST}"
 
 # ---------------- graceful wall blocker (shell + in-binary) ----------------
@@ -140,45 +144,61 @@ if [ "${TL0}" -gt 0 ]; then
     echo "blocker: timeleft=${TL0}s -> PROP_DEADLINE_EPOCH=${PROP_DEADLINE_EPOCH} (tpt=${PROP_TPT_SECONDS}s)"
 fi
 
-for i in ${CLIST}; do
-    cfg="${CFGPATH}/${cfgfilename}_lat.${i}"
-    outfile="${OUTDIR}/${cfgfilename}.${i}.pdfull.lime"
-    log="${OUTDIR}/${cfgfilename}.${i}.pdfull.log"
+STOPPED=0
+for src in ${SRCLIST}; do
+    case "${src}" in
+        smeared) W=3.0; N=40; TAG="" ;;
+        point)   W=0.0; N=0;  TAG="_point" ;;
+    esac
+    # OUTDIR=${OUTDIR:-/p/lustre5/matsumoto5/two_baryon_pdfull_2448_b${betastr}_m${massstr}${TAG}}
+    ODIR=${OUTDIR:-/p/lustre5/matsumoto5/two_baryon_pdfull_2448_b${betastr}_m${massstr}${TAG}${FSUF}}
+    mkdir -p "${ODIR}"
+    PARAMS_GRID="--grid ${LATT} --mpi ${MPIGRID} --split ${SPLIT} --width ${W} --niter ${N} --nsrc ${NSRC} --threads 8 --accelerator-threads 8 ${OPTIONS}"
+    PARAMS_GRID="${PARAMS_GRID} ${OARGS}"
+    echo "==== source ${src}: W=${W} N=${N} outdir=${ODIR} ===="
 
-    if [ ! -f "${cfg}" ]; then
-        echo "WARNING: config not found, skipping: ${cfg}"
-        continue
-    fi
-    if [ -s "${outfile}" ]; then
-        echo "SKIP (exists): ${outfile}"
-        continue
-    fi
+    for i in ${CLIST}; do
+        cfg="${CFGPATH}/${cfgfilename}_lat.${i}"
+        outfile="${ODIR}/${cfgfilename}.${i}.pdfull.lime"
+        log="${ODIR}/${cfgfilename}.${i}.pdfull.log"
 
-    TIMELEFT=$(flux job timeleft 2>/dev/null)
-    case "${TIMELEFT}" in ''|*[!0-9.]*) TIMELEFT=0 ;; esac
-    TIMELEFT=${TIMELEFT%.*}
-    if [ "${TIMELEFT}" -gt 0 ] && [ "${TIMELEFT}" -lt $(( PROP_TPT_SECONDS + BLOCKER_OVERHEAD )) ]; then
-        echo "blocker: timeleft=${TIMELEFT}s -> stopping before config ${i} (resubmit to continue)"
-        break
-    fi
-
-    echo "==== config ${i} -> ${outfile} ====" | tee "${log}"
-    cstart=$(date +%s)
-    # positional: <config> <M5> <mass> <outfile>
-    flux run -N ${NNODES} --tasks-per-node=4 --verbose --exclusive \
-        --setopt=mpibind=verbose:1 \
-        "${APP}" "${cfg}" "${M5}" "${mass}" "${outfile}" ${PARAMS_GRID} \
-        2>&1 | tee -a "${log}"
-    cend=$(date +%s)
-    echo "==== config ${i} done in $(( cend - cstart ))s ====" | tee -a "${log}"
-    # frame guard: the log must report the requested origin
-    if [ -n "${ORIGIN}" ]; then
-        want="source frame origin = (${OX},${OY},${OZ},${OT})"
-        if ! grep -qF "${want}" "${log}"; then
-            echo "ERROR: ${log} lacks '${want}' -- wrong frame, stopping (inspect ${outfile})" >&2
-            exit 1
+        if [ ! -f "${cfg}" ]; then
+            echo "WARNING: config not found, skipping: ${cfg}"
+            continue
         fi
-    fi
+        if [ -s "${outfile}" ]; then
+            echo "SKIP (exists): ${outfile}"
+            continue
+        fi
+
+        TIMELEFT=$(flux job timeleft 2>/dev/null)
+        case "${TIMELEFT}" in ''|*[!0-9.]*) TIMELEFT=0 ;; esac
+        TIMELEFT=${TIMELEFT%.*}
+        if [ "${TIMELEFT}" -gt 0 ] && [ "${TIMELEFT}" -lt $(( PROP_TPT_SECONDS + BLOCKER_OVERHEAD )) ]; then
+            echo "blocker: timeleft=${TIMELEFT}s -> stopping before ${src} config ${i} (resubmit to continue)"
+            STOPPED=1
+            break
+        fi
+
+        echo "==== config ${i} -> ${outfile} ====" | tee "${log}"
+        cstart=$(date +%s)
+        # positional: <config> <M5> <mass> <outfile>
+        flux run -N ${NNODES} --tasks-per-node=4 --verbose --exclusive \
+            --setopt=mpibind=verbose:1 \
+            "${APP}" "${cfg}" "${M5}" "${mass}" "${outfile}" ${PARAMS_GRID} \
+            2>&1 | tee -a "${log}"
+        cend=$(date +%s)
+        echo "==== config ${i} done in $(( cend - cstart ))s ====" | tee -a "${log}"
+        # frame guard: the log must report the requested origin
+        if [ -n "${ORIGIN}" ]; then
+            want="source frame origin = (${OX},${OY},${OZ},${OT})"
+            if ! grep -qF "${want}" "${log}"; then
+                echo "ERROR: ${log} lacks '${want}' -- wrong frame, stopping (inspect ${outfile})" >&2
+                exit 1
+            fi
+        fi
+    done
+    [ "${STOPPED}" = "1" ] && break
 done
 
 echo "--end " "$(date)" "$(date +%s)"
