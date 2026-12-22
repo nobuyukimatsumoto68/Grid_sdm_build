@@ -17,6 +17,7 @@
  *
  * Source points: the first --nsrc (default 1 = origin) of the 8 spatial corners
  * {0, L_mu/2}^3 at t = 0 (production: origin only; more corners later if wanted).
+ * --origin x y z t (2026-12-22) translates them: corners = origin + {0, L_mu/2}^3 (mod L) on slice t.
  *
  * Output: one .lime file, 16 single-precision LatticeColourMatrixF records per source
  * point, each tagged with a PropRecord {srcIndex = corner, store = "q<s><s'>", ...},
@@ -102,18 +103,41 @@ int main(int argc, char ** argv)
   int   smearNiter = 40;
   int   nsrc       = 1;
   bool  rottest    = false;
+  // Source frame origin (2026-12-22, as in point2all_prop_dumper_claude.cc; plan
+  // two_baryon_spin_channels_impl_plan_claude.md): "--origin x y z t" translates the corner geometry,
+  // corners = origin + {0, L_mu/2}^3 (mod L) on time slice t. Default 0 0 0 0 = the original corners.
+  std::vector<int> origin(Nd, 0);
   for(int i=0; i<argc; i++){
     if( std::string(argv[i]) == "--width" )   smearWidth = stod(argv[i+1]);
     if( std::string(argv[i]) == "--niter" )   smearNiter = std::stoi(argv[i+1]);
     if( std::string(argv[i]) == "--nsrc" )    nsrc = std::stoi(argv[i+1]);
     if( std::string(argv[i]) == "--rottest" ) rottest = true;
     if( std::string(argv[i]) == "--out" )     outfile = argv[i+1];
+    if( std::string(argv[i]) == "--origin" ){
+      assert( i + Nd < argc && "--origin needs 4 integers x y z t" );
+      for(int mu=0; mu<Nd; mu++){
+        origin[mu] = std::stoi(argv[i+1+mu]);
+      }
+    }
   }
   assert( nsrc >= 1 && nsrc <= 8 && "--nsrc must be in 1..8 (spatial corners)" );
+  for(int mu=0; mu<Nd; mu++){
+    origin[mu] = ((origin[mu] % latt[mu]) + latt[mu]) % latt[mu];
+  }
+  std::cout << GridLogMessage << "source frame origin = (" << origin[0] << "," << origin[1] << ","
+            << origin[2] << "," << origin[3] << ")" << std::endl;
+  // Cold mode writes ColdConfig.pdfull.lime; a non-zero origin gets its own name so the frame-0
+  // cold reference is not overwritten.
+  if( config == "ColdConfig" && (origin[0] || origin[1] || origin[2] || origin[3]) ){
+    std::ostringstream on;
+    on << "ColdConfig.o" << origin[0] << "_" << origin[1] << "_" << origin[2] << "_" << origin[3] << ".pdfull.lime";
+    outfile = on.str();
+    std::cout << GridLogMessage << "cold + origin: output renamed to " << outfile << std::endl;
+  }
   std::cout << GridLogMessage << "Gaussian source: width = " << smearWidth
             << " (non-overlap ceiling L/4 = " << latt[0]/4.0 << "), niter = " << smearNiter
             << " (stability N >~ 3 w^2 = " << 3.0*smearWidth*smearWidth << ")" << std::endl;
-  std::cout << GridLogMessage << "source points: first " << nsrc << " corner(s) of {0,L/2}^3, t = 0" << std::endl;
+  std::cout << GridLogMessage << "source points: first " << nsrc << " corner(s) of origin + {0,L/2}^3" << std::endl;
   std::cout << GridLogMessage << "solves per source point: " << ncol << " (all PD source spins x colours)" << std::endl;
 
   Coordinate mpi_split;
@@ -182,6 +206,12 @@ int main(int argc, char ** argv)
   // ------------------------------------------------------------------
   std::vector<Coordinate> srcPts;
   CornerSourcePoints(latt, nsrc, srcPts);
+  // translate by the frame origin (--origin; identity for the default 0 0 0 0)
+  for(int i=0; i<nsrc; i++){
+    for(int mu=0; mu<Nd; mu++){
+      srcPts[i][mu] = (srcPts[i][mu] + origin[mu]) % latt[mu];
+    }
+  }
   for(int i=0; i<nsrc; i++){
     std::cout << GridLogMessage << "source " << i << " = ("
               << srcPts[i][0] << "," << srcPts[i][1] << ","

@@ -26,6 +26,8 @@
 #     flux batch --env=ENS=m0p3000 --env=SRC=smeared --env=CONF_MAX=4440 run_pdfull_flux_claude.sh
 #     flux batch --env=ENS=m0p3000 --env=SRC=smeared --env=CONF_MIN=4520 run_pdfull_flux_claude.sh
 #   (resubmit the same line to continue after the wall)
+#   NEAR-POINT FRAME (2026-12-22, after the dumper rebuild with --origin): add --env=ORIGIN="6 0 0 0"
+#     -> out two_baryon_pdfull_2448_<ens>[_point]_o6_0_0_0/
 #FLUX: -t 270m
 #FLUX: --output=pdfull_{{id}}.out
 #FLUX: -q pbatch
@@ -66,7 +68,20 @@ case "${SRC}" in
 esac
 NSRC=${NSRC:-8}
 
-OUTDIR=${OUTDIR:-/p/lustre5/matsumoto5/two_baryon_pdfull_2448_b${betastr}_m${massstr}${TAG}}
+# Source frame (2026-12-22, near points): ORIGIN="x y z t" -> --origin x y z t, out dir suffix _o<x>_<y>_<z>_<t>.
+# Unset / empty = frame 0 (no --origin, original out dir). Needs the dumper rebuilt with --origin (2026-12-22).
+ORIGIN=${ORIGIN:-}
+FSUF=""
+OARGS=""
+if [ -n "${ORIGIN}" ]; then
+    set -- ${ORIGIN}
+    [ $# -eq 4 ] || { echo "ERROR: ORIGIN='${ORIGIN}' must be 4 integers 'x y z t'" >&2; exit 1; }
+    FSUF="_o${1}_${2}_${3}_${4}"
+    OARGS="--origin ${1} ${2} ${3} ${4}"
+fi
+
+# OUTDIR=${OUTDIR:-/p/lustre5/matsumoto5/two_baryon_pdfull_2448_b${betastr}_m${massstr}${TAG}}
+OUTDIR=${OUTDIR:-/p/lustre5/matsumoto5/two_baryon_pdfull_2448_b${betastr}_m${massstr}${TAG}${FSUF}}
 mkdir -p "${OUTDIR}"
 
 # ---------------- config set (= the q00 frame-0 dump configs) ----------------
@@ -89,6 +104,7 @@ MPIGRID="2.2.2.2"
 SPLIT="1 1 1 2"
 OPTIONS="--decomposition --comms-concurrent --comms-overlap --debug-mem --shm 2048 --shm-mpi 1"
 PARAMS_GRID="--grid ${LATT} --mpi ${MPIGRID} --split ${SPLIT} --width ${W} --niter ${N} --nsrc ${NSRC} --threads 8 --accelerator-threads 8 ${OPTIONS}"
+PARAMS_GRID="${PARAMS_GRID} ${OARGS}"
 
 if [ ! -x "${APP}" ]; then
     echo "ERROR: binary not found/executable: ${APP} -- build on tuolumne first" >&2
@@ -96,7 +112,7 @@ if [ ! -x "${APP}" ]; then
 fi
 
 echo "--start " "$(date)" "$(date +%s)"
-echo "ensemble = ${cfgfilename}  (M5=${M5}, mass=${mass})   src=${SRC} W=${W} N=${N}  nsrc=${NSRC}  nodes=${NNODES} mpi=${MPIGRID} split=${SPLIT}"
+echo "ensemble = ${cfgfilename}  (M5=${M5}, mass=${mass})   src=${SRC} W=${W} N=${N}  nsrc=${NSRC}  origin=${ORIGIN:-0}  nodes=${NNODES} mpi=${MPIGRID} split=${SPLIT}"
 echo "cfgdir   = ${CFGPATH}"
 echo "outdir   = ${OUTDIR}"
 echo "configs  = ${CLIST}"
