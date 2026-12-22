@@ -1,0 +1,148 @@
+#!/bin/bash
+# run_pdfull_flux_claude.sh
+# FLUX batch launcher (tuolumne / MI300A), 4 NODES: FULL-SPIN (all 16 Pauli-Dirac blocks) point-to-all propagators at the
+# 8 corners {0, L/2}^3, t = 0 (frame 0), for the two-baryon spin channels (S=0 BB first). Plan:
+# two_baryon_spin_channels_impl_plan_claude.md (user decisions 2026-12-17/19/21).
+#
+# Copy of test/run_bvar_dumper_heavy_point/run_bvar_dumper_heavy_point_flux_claude.sh (left untouched) with:
+#   - 4 nodes / 16 GCDs (user 2026-12-21: 8-node jobs starve): --mpi 2.2.2.2 --split 1 1 1 2 -> nrhs = 8 | 16,
+#     2 split-grid batches per corner (the 8-node layout 2.2.2.4 / 1 1 1 4 also had nrhs = 8)
+#   - NSRC = 8 corners (128 records/config, ~10.9 GB), block (0,0) = the q00 dumper's record
+#   - ENS and SRC REQUIRED; default OUTDIR = two_baryon_pdfull_2448_<ens>[_point] (never the bvar_2448_* dirs, which
+#     hold nsrc=1 files of the same name)
+#   - config range knobs CONF_MIN / CONF_MAX (or CLIST) to split an ensemble into ~4 h jobs
+# 8-node timing (pdebug f3sNWzQhG6wR, m0.3 cfg 1000 point): 159 s/config -> 4 nodes ~320 s/config.
+#
+# Self-skips configs whose final .pdfull.lime exists (never rm/overwrite); atomic .inprogress -> rename in the binary;
+# graceful wall blocker (shell + in-binary PROP_DEADLINE_EPOCH). Claude does NOT submit.
+#
+# Binary: ${ROOT}/Grid_sdm_build/src/gauge_gen_Nc4/bin/point2all_prop_dumper_full_claude (already built on tuo).
+# From this directory:
+#   VALIDATION (4-node layout, one config):
+#     flux batch -q pdebug -t 20m --env=ENS=m0p3000 --env=SRC=point --env=CLIST=1080 run_pdfull_flux_claude.sh
+#   PRODUCTION m0.3 (88 cfgs 1000..7960 step 80) in halves of 44 cfgs (~3.9 h each):
+#     flux batch --env=ENS=m0p3000 --env=SRC=point   --env=CONF_MAX=4440 run_pdfull_flux_claude.sh
+#     flux batch --env=ENS=m0p3000 --env=SRC=point   --env=CONF_MIN=4520 run_pdfull_flux_claude.sh
+#     flux batch --env=ENS=m0p3000 --env=SRC=smeared --env=CONF_MAX=4440 run_pdfull_flux_claude.sh
+#     flux batch --env=ENS=m0p3000 --env=SRC=smeared --env=CONF_MIN=4520 run_pdfull_flux_claude.sh
+#   (resubmit the same line to continue after the wall)
+#FLUX: -t 270m
+#FLUX: --output=pdfull_{{id}}.out
+#FLUX: -q pbatch
+#FLUX: -N 4
+#FLUX: -n 16
+#FLUX: -g 1
+#FLUX: --exclusive
+
+set -u
+
+date
+hostname
+export FASTLOAD_VERBOSE=1
+export SPINDLE_FLUXOPT=off
+
+ROOT=/usr/workspace/lsd/matsumoto5/su4_32c
+source ${ROOT}/env.sh
+APP=${ROOT}/Grid_sdm_build/src/gauge_gen_Nc4/bin/point2all_prop_dumper_full_claude
+
+# ---------------- ensemble (REQUIRED, one per job); valence M5 = sea M5 ----------------
+ENS=${ENS:-none}
+case "${ENS}" in
+    *m0p1*|*10p865*)  betastr=10p865; massstr=0p1000; mass=0.1000; CMIN_DEF=1000; CMAX_DEF=4640; CSTRIDE_DEF=40; M5=1.8 ;;
+    *m0p2*|*10p990*)  betastr=10p990; massstr=0p2000; mass=0.2000; CMIN_DEF=1000; CMAX_DEF=4680; CSTRIDE_DEF=40; M5=1.5 ;;
+    *m0p3*|*11p035*)  betastr=11p035; massstr=0p3000; mass=0.3000; CMIN_DEF=1000; CMAX_DEF=7960; CSTRIDE_DEF=80; M5=1.5 ;;
+    *m0p4*|*11p045*)  betastr=11p045; massstr=0p4000; mass=0.4000; CMIN_DEF=1000; CMAX_DEF=9960; CSTRIDE_DEF=80; M5=1.8 ;;
+    *) echo "ERROR: ENS='${ENS}' not one of m0p1000/m0p2000/m0p3000/m0p4000 (pass --env=ENS=...)" >&2; exit 1 ;;
+esac
+cfgfilename=conf_nc4nf1_2448_b${betastr}_m${massstr}
+CFGPATH=${CFGPATH:-/p/lustre5/matsumoto5/conf_nc4nf1_2448/${cfgfilename}}
+
+# ---------------- source type (REQUIRED): smeared (= q00 production w3/N40) or point ----------------
+SRC=${SRC:-none}
+case "${SRC}" in
+    smeared) W=3.0; N=40; TAG="" ;;
+    point)   W=0.0; N=0;  TAG="_point" ;;
+    *) echo "ERROR: SRC='${SRC}': smeared | point (pass --env=SRC=...)" >&2; exit 1 ;;
+esac
+NSRC=${NSRC:-8}
+
+OUTDIR=${OUTDIR:-/p/lustre5/matsumoto5/two_baryon_pdfull_2448_b${betastr}_m${massstr}${TAG}}
+mkdir -p "${OUTDIR}"
+
+# ---------------- config set (= the q00 frame-0 dump configs) ----------------
+CONF_MIN=${CONF_MIN:-${CMIN_DEF}}
+CONF_MAX=${CONF_MAX:-${CMAX_DEF}}
+CONF_STRIDE=${CONF_STRIDE:-${CSTRIDE_DEF}}
+if [ -z "${CLIST:-}" ]; then
+    CLIST=""
+    i=${CONF_MIN}
+    while [ "${i}" -le "${CONF_MAX}" ]; do
+        CLIST="${CLIST} ${i}"
+        i=$(( i + CONF_STRIDE ))
+    done
+fi
+
+# ---------------- decomposition: 4 nodes x 4 GCDs, nrhs = prod(mpi/split) = 8 ----------------
+NNODES=4
+LATT="24.24.24.48"
+MPIGRID="2.2.2.2"
+SPLIT="1 1 1 2"
+OPTIONS="--decomposition --comms-concurrent --comms-overlap --debug-mem --shm 2048 --shm-mpi 1"
+PARAMS_GRID="--grid ${LATT} --mpi ${MPIGRID} --split ${SPLIT} --width ${W} --niter ${N} --nsrc ${NSRC} --threads 8 --accelerator-threads 8 ${OPTIONS}"
+
+if [ ! -x "${APP}" ]; then
+    echo "ERROR: binary not found/executable: ${APP} -- build on tuolumne first" >&2
+    exit 1
+fi
+
+echo "--start " "$(date)" "$(date +%s)"
+echo "ensemble = ${cfgfilename}  (M5=${M5}, mass=${mass})   src=${SRC} W=${W} N=${N}  nsrc=${NSRC}  nodes=${NNODES} mpi=${MPIGRID} split=${SPLIT}"
+echo "cfgdir   = ${CFGPATH}"
+echo "outdir   = ${OUTDIR}"
+echo "configs  = ${CLIST}"
+
+# ---------------- graceful wall blocker (shell + in-binary) ----------------
+export PROP_TPT_SECONDS=${PROP_TPT_SECONDS:-400}
+BLOCKER_OVERHEAD=${BLOCKER_OVERHEAD:-300}
+TL0=$(flux job timeleft 2>/dev/null)
+case "${TL0}" in ''|*[!0-9.]*) TL0=0 ;; esac
+TL0=${TL0%.*}
+if [ "${TL0}" -gt 0 ]; then
+    export PROP_DEADLINE_EPOCH=$(( $(date +%s) + TL0 - BLOCKER_OVERHEAD ))
+    echo "blocker: timeleft=${TL0}s -> PROP_DEADLINE_EPOCH=${PROP_DEADLINE_EPOCH} (tpt=${PROP_TPT_SECONDS}s)"
+fi
+
+for i in ${CLIST}; do
+    cfg="${CFGPATH}/${cfgfilename}_lat.${i}"
+    outfile="${OUTDIR}/${cfgfilename}.${i}.pdfull.lime"
+    log="${OUTDIR}/${cfgfilename}.${i}.pdfull.log"
+
+    if [ ! -f "${cfg}" ]; then
+        echo "WARNING: config not found, skipping: ${cfg}"
+        continue
+    fi
+    if [ -s "${outfile}" ]; then
+        echo "SKIP (exists): ${outfile}"
+        continue
+    fi
+
+    TIMELEFT=$(flux job timeleft 2>/dev/null)
+    case "${TIMELEFT}" in ''|*[!0-9.]*) TIMELEFT=0 ;; esac
+    TIMELEFT=${TIMELEFT%.*}
+    if [ "${TIMELEFT}" -gt 0 ] && [ "${TIMELEFT}" -lt $(( PROP_TPT_SECONDS + BLOCKER_OVERHEAD )) ]; then
+        echo "blocker: timeleft=${TIMELEFT}s -> stopping before config ${i} (resubmit to continue)"
+        break
+    fi
+
+    echo "==== config ${i} -> ${outfile} ====" | tee "${log}"
+    cstart=$(date +%s)
+    # positional: <config> <M5> <mass> <outfile>
+    flux run -N ${NNODES} --tasks-per-node=4 --verbose --exclusive \
+        --setopt=mpibind=verbose:1 \
+        "${APP}" "${cfg}" "${M5}" "${mass}" "${outfile}" ${PARAMS_GRID} \
+        2>&1 | tee -a "${log}"
+    cend=$(date +%s)
+    echo "==== config ${i} done in $(( cend - cstart ))s ====" | tee -a "${log}"
+done
+
+echo "--end " "$(date)" "$(date +%s)"
