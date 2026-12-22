@@ -76,8 +76,12 @@ OARGS=""
 if [ -n "${ORIGIN}" ]; then
     set -- ${ORIGIN}
     [ $# -eq 4 ] || { echo "ERROR: ORIGIN='${ORIGIN}' must be 4 integers 'x y z t'" >&2; exit 1; }
-    FSUF="_o${1}_${2}_${3}_${4}"
-    OARGS="--origin ${1} ${2} ${3} ${4}"
+    OX=$1
+    OY=$2
+    OZ=$3
+    OT=$4
+    FSUF="_o${OX}_${OY}_${OZ}_${OT}"
+    OARGS="--origin ${OX} ${OY} ${OZ} ${OT}"
 fi
 
 # OUTDIR=${OUTDIR:-/p/lustre5/matsumoto5/two_baryon_pdfull_2448_b${betastr}_m${massstr}${TAG}}
@@ -109,6 +113,14 @@ PARAMS_GRID="${PARAMS_GRID} ${OARGS}"
 if [ ! -x "${APP}" ]; then
     echo "ERROR: binary not found/executable: ${APP} -- build on tuolumne first" >&2
     exit 1
+fi
+# Frame guard (lesson of the 2026-12-16 q00 pilot: a stale binary ignored --origin and wrote frame-0 data):
+# with ORIGIN set, refuse to start unless the binary knows --origin.
+if [ -n "${ORIGIN}" ]; then
+    if ! strings "${APP}" | grep -q "source frame origin"; then
+        echo "ERROR: ${APP} has no --origin support (rebuild point2all_prop_dumper_full_claude.cc, commit 410bae3+)" >&2
+        exit 1
+    fi
 fi
 
 echo "--start " "$(date)" "$(date +%s)"
@@ -159,6 +171,14 @@ for i in ${CLIST}; do
         2>&1 | tee -a "${log}"
     cend=$(date +%s)
     echo "==== config ${i} done in $(( cend - cstart ))s ====" | tee -a "${log}"
+    # frame guard: the log must report the requested origin
+    if [ -n "${ORIGIN}" ]; then
+        want="source frame origin = (${OX},${OY},${OZ},${OT})"
+        if ! grep -qF "${want}" "${log}"; then
+            echo "ERROR: ${log} lacks '${want}' -- wrong frame, stopping (inspect ${outfile})" >&2
+            exit 1
+        fi
+    fi
 done
 
 echo "--end " "$(date)" "$(date +%s)"
