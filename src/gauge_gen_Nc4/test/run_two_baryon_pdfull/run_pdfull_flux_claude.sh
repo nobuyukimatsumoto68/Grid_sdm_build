@@ -30,6 +30,8 @@
 #   --dependency=afterany (each link skips finished configs), e.g. near frame m0.3 in 4 links:
 #     J=$(flux batch --env=ENS=m0p3000 --env=SRC=both --env=ORIGIN="6 0 0 0" run_pdfull_flux_claude.sh)
 #     J=$(flux batch --dependency=afterany:$J --env=ENS=m0p3000 --env=SRC=both --env=ORIGIN="6 0 0 0" run_pdfull_flux_claude.sh)
+#   ALWAYS add --job-name=pdfull_<ens>_<frame> (frame o6_0_0_0, or o0_0_0_0 for frame 0) to hand-submitted links:
+#   topup_pdfull_claude.sh detects active chains by that name and refuses to top up while any generic-name job runs.
 #   NEAR-POINT FRAME (2026-12-22, after the dumper rebuild with --origin): add --env=ORIGIN="6 0 0 0"
 #     -> out two_baryon_pdfull_2448_<ens>[_point]_o6_0_0_0/
 #FLUX: -t 240m

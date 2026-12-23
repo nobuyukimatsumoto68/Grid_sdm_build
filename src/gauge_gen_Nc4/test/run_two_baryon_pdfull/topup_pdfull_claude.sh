@@ -9,7 +9,10 @@
 #   - stale .inprogress files (a wall/node kill mid-config; the rerun rewrites them)
 #   - frame-guard: finished logs that lack "source frame origin = (<ORIGIN>)" (must be 0)
 #   - mean per-config time from the "done in" lines
-#   - ACTIVE run_pdfull jobs of that ensemble + frame (pending/depend/running, read from each jobspec)
+#   - ACTIVE jobs of that ensemble + frame (pending/depend/running), by JOB NAME pdfull_<ens>_<frame>
+#     (links this script submits carry --job-name=pdfull_<ens>_<frame>). Any active job with the generic name
+#     run_pdfull_flux_claude.sh (hand-submitted chains, e.g. wave 1) BLOCKS top-ups for ALL ensembles, since its
+#     ensemble cannot be identified. (The 2026-12-23 version read ENS from the jobspec; that missed queued jobs.)
 # and proposes K = ceil(remaining x t_cfg / 3.5 h) + 1 chained links (afterany) for an ensemble that is
 # INCOMPLETE and has NO active job. It never submits for an ensemble with an active chain (two jobs on the
 # same configs would write the same .inprogress file).
@@ -34,22 +37,30 @@ TPT_DEFAULT=${TPT_DEFAULT:-400}
 
 FSUF=""
 WANT=""
+FTAG="o0_0_0_0"
 if [ -n "${ORIGIN}" ]; then
     set -- ${ORIGIN}
     FSUF="_o${1}_${2}_${3}_${4}"
+    FTAG="o${1}_${2}_${3}_${4}"
     WANT="source frame origin = (${1},${2},${3},${4})"
 fi
 
-# active run_pdfull jobs: "<ENS> <ORIGIN>" per job, from the jobspec environment
-ACTIVE=""
-for id in $(flux jobs -n --filter=pending,running -o "{id} {name}" | awk '$2 ~ /run_pdfull/ {print $1}'); do
-    spec=$(flux job info "${id}" jobspec 2>/dev/null)
-    e=$(echo "${spec}" | grep -o '"ENS": *"[^"]*"' | head -n 1 | sed 's/.*"\([^"]*\)"$/\1/')
-    o=$(echo "${spec}" | grep -o '"ORIGIN": *"[^"]*"' | head -n 1 | sed 's/.*"\([^"]*\)"$/\1/')
-    ACTIVE="${ACTIVE}${e}|${o}"$'\n'
-done
+# active jobs by name (pending incl. depend, and running)
+NAMES=$(flux jobs -n --filter=pending,running -o "{name}")
+NGENERIC=$(printf "%s\n" "${NAMES}" | grep -c "run_pdfull")
+# ACTIVE=""
+# for id in $(flux jobs -n --filter=pending,running -o "{id} {name}" | awk '$2 ~ /run_pdfull/ {print $1}'); do
+#     spec=$(flux job info "${id}" jobspec 2>/dev/null)
+#     e=$(echo "${spec}" | grep -o '"ENS": *"[^"]*"' | head -n 1 | sed 's/.*"\([^"]*\)"$/\1/')
+#     o=$(echo "${spec}" | grep -o '"ORIGIN": *"[^"]*"' | head -n 1 | sed 's/.*"\([^"]*\)"$/\1/')
+#     ACTIVE="${ACTIVE}${e}|${o}"$'\n'
+# done
 
 echo "mode=${MODE}  origin='${ORIGIN}'  ensembles=${ENSLIST}"
+echo "active generic-name run_pdfull jobs: ${NGENERIC}"
+if [ "${NGENERIC}" -gt 0 ]; then
+    echo "  -> hand-submitted chain(s) still active (ensemble unknown): report only, NO top-up for any ensemble"
+fi
 for ens in ${ENSLIST}; do
     case "${ens}" in
         m0p1000) tag=b10p865_m0p1000; nexp=92 ;;
@@ -73,7 +84,9 @@ for ens in ${ENSLIST}; do
     fi
     tcfg=$(cat "${dp}"/*.pdfull.log "${ds}"/*.pdfull.log 2>/dev/null | grep -o "done in [0-9]*s" | grep -o "[0-9]*" | awk '{s+=$1; n++} END {if (n > 0) printf "%d", s/n; else print 0}')
     [ "${tcfg}" -gt 0 ] || tcfg=${TPT_DEFAULT}
-    nact=$(printf "%s" "${ACTIVE}" | grep -c "^${ens}|${ORIGIN}$")
+    # nact=$(printf "%s" "${ACTIVE}" | grep -c "^${ens}|${ORIGIN}$")
+    jname="pdfull_${ens}_${FTAG}"
+    nact=$(printf "%s\n" "${NAMES}" | grep -cx "${jname}")
     rem=$(( 2 * nexp - np - ns ))
     echo "${ens}: point ${np}/${nexp}  smeared ${ns}/${nexp}  inprogress ${nip}  guard-bad ${nbad}  t_cfg ${tcfg}s  active-jobs ${nact}  remaining ${rem}"
     if [ "${nbad}" -gt 0 ]; then
@@ -85,7 +98,11 @@ for ens in ${ENSLIST}; do
         continue
     fi
     if [ "${nact}" -gt 0 ]; then
-        echo "  chain active (${nact} job(s)): no top-up"
+        echo "  chain active (${nact} job(s) named ${jname}): no top-up"
+        continue
+    fi
+    if [ "${NGENERIC}" -gt 0 ]; then
+        echo "  incomplete, but generic-name chain(s) active: no top-up"
         continue
     fi
     k=$(( (rem * tcfg + WALL_USABLE - 1) / WALL_USABLE + 1 ))
@@ -94,9 +111,9 @@ for ens in ${ENSLIST}; do
         J=""
         for n in $(seq 1 ${k}); do
             if [ -z "${J}" ]; then
-                J=$(flux batch --env=ENS=${ens} --env=SRC=both --env=ORIGIN="${ORIGIN}" run_pdfull_flux_claude.sh)
+                J=$(flux batch --job-name=${jname} --env=ENS=${ens} --env=SRC=both --env=ORIGIN="${ORIGIN}" run_pdfull_flux_claude.sh)
             else
-                J=$(flux batch --dependency=afterany:${J} --env=ENS=${ens} --env=SRC=both --env=ORIGIN="${ORIGIN}" run_pdfull_flux_claude.sh)
+                J=$(flux batch --job-name=${jname} --dependency=afterany:${J} --env=ENS=${ens} --env=SRC=both --env=ORIGIN="${ORIGIN}" run_pdfull_flux_claude.sh)
             fi
             echo "  submitted ${ens} link ${n}: ${J}"
         done
