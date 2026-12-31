@@ -1,17 +1,16 @@
 # two-baryon momentum-projected sinks -- implementation plan (P=0 first, then at-rest shells)
 
-Status (saved 2026-12-16 late, session "scattering"): GEVP route DROPPED (user); RATIO route = method. Plain ratio
-R = C2B(P=0)/(576 C_B^a C_B^b) is the user's choice. User-window constant fits (point sink, smeared src): EDGE pairs m0.2
-[13,19] 0.0201(28), m0.3 [14,20] 0.0105(11); all 28 pairs 0.0106(14) / 0.0055(7) -> positive dE = scattering state,
-likely repulsive. OPEN: source-geometry dependence (edge vs face/body, 4.8-6.5 sigma) of the magnitude. WAITING for the m0.3
-source-frame pilot (frames (0,0,0,24), (6,6,6,0); contractions queued; smeared (6,6,6,0) 10 configs resubmitted + chained
-contraction) and the m0.1/m0.4 M5=1.8 contractions. Then: pull, aggregate (frame files supported), frame average in the
-notebook, recheck edge vs face/body, refit. TODOs: light ensembles (section below), spin channels
-(`two_baryon_spin_channels_impl_plan_claude.md`, deferred; 2026-12-17: S=0 BB first (George: spin-dependent
-interaction), FULL-SPIN corner dumps, sized after the frame pilot measures the statistics needed). Latest plots:
-two_baryon_p0_png_claude/ratio_final_fits_<ens>_claude.png, ratio_geometry_fits_<ens>_claude.png (edge 0.0201(28)/0.0105(11),
-face 0.0042(16)/0.0015(8), body 0.0028(24)/0.0025(20)). Variation study: `grid_claude/two_baryon_variations_claude/`
-(summary PDF). Resume point: memory `project_two_baryon_irrep_ops_state.md`.
+Status (saved 2026-12-21, session "scattering"): RATIO route = method (GEVP dropped). Plain ratio
+R = C2B(P=0)/(576 C_B^a C_B^b), user-window constant fits (point sink, smeared src): EDGE m0.2 [13,19] 0.0201(28), m0.3
+[14,20] 0.0105(11); all 28 pairs 0.0106(14) / 0.0055(7) -> scattering state, likely repulsive. OPEN: edge vs face/body
+(4.8-6.5 sigma). m0.1/m0.4 at M5=1.8 contracted + aggregated (m0.4 windows PENDING user; m0.1 no plateau).
+DATA ON TUO NOT PULLED: m0.3 8 source frames 6(n1,n2,n3,0) + (0,0,0,24) with same-frame contractions, and 7 cross-frame
+contractions (frame 0 x spatial frames, Chunk 6); aggregator `gevp_h5_claude.py --mom` ready for _o and _x dirs (tested).
+Pull needs the user's SSH master (cm-gevp-%C). Then: frame average, error gain per frame, quarter-distance dE vs
+separation, statistics estimate. SPIN CHANNELS: m0.3 frame-0 FULL-SPIN dumps validated (159 s/cfg) and in production
+(`two_baryon_spin_channels_impl_plan_claude.md`); S=0 BB contraction not coded (awaiting go-ahead). Open user items:
+m0.4 windows, ratio band-test adaptation, S=0 plan. DEFERRED: light ensembles m0.01/m0.05 (section below). Job ids +
+resume point: memory `project_two_baryon_irrep_ops_state.md`.
 
 ## References (cite in code comments too)
 
@@ -407,6 +406,75 @@ restricted to its P=0 rows? (Q2) Which $t_\text{ref}$ (default $t_0=2$)?
   cross_frame_check_claude.log (B=A regression vs same-frame pairs, a==b zero, B=(2,0,0,0) brute force). Aggregator support
   for x-dirs still TODO. Git: user allows Claude to commit/push during the holidays (memory feedback_git_holidays).
 
+### Chunk 8 (APPROVED 2026-12-31: "Go ahead") -- separation GEVP: relative-separation $P=0$ sink
+
+Motivation: the quarter-distance check (`grid_claude/scattering/quarter_distance_claude/quarter_distance_m03_claude.md`)
+shows that source pairs at separation $r=6$ approach $\Delta E$ from above and $r\ge12$ from below; the user asks whether
+all separations can enter ONE GEVP.
+
+Obstacle: today every source pair is contracted with ONE sink, $B(\mathbf p=0)B(\mathbf p=0)$. A GEVP needs a matrix
+$C_{ij}(t)=\langle O_i(t)\,\bar O_j(0)\rangle$; with a single sink row the matrix has rank 1 (no GEVP).
+
+Fix: a sink family labelled by the relative separation $\mathbf r$, projected to total momentum zero,
+$$
+O_{\mathbf r}(t)=\sum_{\mathbf x}B(\mathbf x,t)\,B(\mathbf x+\mathbf r,t),
+\qquad
+C_{\mathbf r,(a,b)}(t)=\sum_{\mathbf x}\sum_S\epsilon_S\,D_S^{(a,b)}(\mathbf x,t)\,D_{\bar S}^{(a,b)}(\mathbf x+\mathbf r,t),
+$$
+i.e. the same 70 Laplace blocks $D_S$ as the $P=0$ sink, but CORRELATED in $\mathbf x$ instead of summed separately. For all
+$\mathbf r$ at once by FFT: $\sum_{\mathbf x}f(\mathbf x)g(\mathbf x+\mathbf r)=\mathcal F^{-1}[\,\tilde f(-\mathbf p)\,\tilde g(\mathbf p)\,](\mathbf r)$.
+This is the two-baryon Nambu-Bethe-Salpeter wave function of HAL QCD (N. Ishii, S. Aoki, T. Hatsuda, PRL 99 (2007)
+022001, nucl-th/0611096); $\mathbf r$ summed over the full volume reproduces the existing $P=0$ sink (check).
+Store orbit averages over the cubic group (shells $|\mathbf r|$ = 0, 6, 8.5, 10.4, 12, ... or all $O_h$ orbits within
+the box) per source pair, kind, set.
+
+Matrix: sinks = shells $r'$ (e.g. 6, 8.5, 10.4, 12, 13.4, 17), sources = source-pair classes $r$ (same-frame + cross-frame
+pairs) -> $C_{r'r}(t)$, square, not hermitian (point/smeared asymmetry) -> the user's left-column GEVP
+($C(t_0)^+C(t)v=\lambda v$, asymm_gevp.pdf) or a smeared sink with the same w as the source for near-hermiticity.
+Ground level -> $E_0$; RATIO version: rotate numerator and use $576\,C_BC_B$ of the same pairs, or GEVP energy minus
+$2M_B$ with jackknife.
+
+Cost: per (source pair, kind, set, t): 70 3D FFTs of $24^3$ + 35 products + inverse FFT -> GPU minutes per config for the
+64 cross pairs; reuses the q00 dumps on lustre5 (frames + cross frames, m0.3 complete). New code: a sink mode in
+`two_baryon_mom_contract_claude.cc` (FFT correlation + orbit averaging), cold-config brute validation, tuo run.
+Files: `two_baryon_mom_contract_claude.cc`, `two_baryon_momblock_claude.h`, launcher, aggregator, notebook.
+Open: shell set; sink smearing; store all orbits vs a list; same-frame pairs only first (no cross needed) as a pilot.
+
+Implementation design (2026-12-31):
+- Correlation by FFT (Grid `FFT::forward` $=\sum_{\mathbf x}e^{-i\mathbf p\cdot\mathbf x}$, `backward` includes $1/V$):
+  $$\sum_{\mathbf x}D_S(\mathbf x)D_{\bar S}(\mathbf x+\mathbf r)=\mathcal F^{-1}_\text{bw}\big[\,\overline{\mathcal F(\overline{D_S})}\;\mathcal F(D_{\bar S})\,\big](\mathbf r),$$
+  accumulated in momentum space over the 35 complement pairs $\{S,\bar S\}$ (both orders, 4 forward FFTs per pair),
+  ONE backward FFT per (source pair, kind, set), spatial mask $\{1,1,1,0\}$. $C_{\mathbf r}=C_{-\mathbf r}$ by construction.
+  Normalisation: $C_{\mathbf r}(t)=24^4\sum_{\mathbf x}\sum_S\epsilon_S D_S D_{\bar S}$, so $\sum_{\mathbf r}C_{\mathbf r}(t)=C_0(t)$ (P=0 sink)
+  = per-pair SELF-CHECK in the binary.
+- Orbit reduction on the host (single rank, as production): minimum-image $|r_\mu|\le L/2$, sorted triple
+  $(n_1\le n_2\le n_3)$ = cubic-group orbit label; $L=24$: 455 orbits. Store orbit SUMS (+ multiplicities in meta).
+- Sources: per SOURCE CLASS (pairs grouped by $|\mathbf r_\text{src}|^2$ from the actual source coordinates, so
+  same-frame and any cross frame use one rule), summed over the pairs of the class; meta lists class $r^2$ and pair
+  counts. Single baryons for the ratio denominators are already in the files (CB / CBA / CBB).
+- Output: datasets `RS_sk<k>_set<s>_cls<c>` (vector<Complex>, orbit-major, nOrb x T) + meta `rsOrbitFlat`, `rsOrbitMult`,
+  `rsClassR2`, `rsClassNpair`. ~4 MB/config/dir with 4 kinds x 2 sets.
+- Validation: cold $8^4$ brute force $\sum_{\mathbf x}\det Q(\mathbf x,\mathbf x+\mathbf r)$ at a few $(\mathbf r,t)$ (`--brute`),
+  self-check $\sum_\text{orbits}=C_0$ per pair, regression of the existing datasets (unchanged); lat.1000 timing.
+- Cost estimate: 140 FFTs ($24^3\times48$, spatial) per (pair, kind, set); cross dir 64 pairs -> minutes per config per
+  (kind,set); all 8 m0.3 dirs ~ 20-30 node-h (kinds/sets to be chosen).
+
+Sub-chunks:
+- 8a header: `OrbitMap` (orbit labels/multiplicity) + `TwoBaryonBlocks::RelSepAccumulate` (FFT correlation, momentum-space
+  accumulation) + host orbit reduction. Files: `two_baryon_momblock_claude.h`.
+- 8b driver: `--relsep` (+ kind/set selection), source classes, per-pair self-check, HDF5 output, `--brute` relsep check.
+  Files: `two_baryon_mom_contract_claude.cc`.
+- 8c local tests: cold $8^4$ same-frame + cross (brute, self-check, regression), lat.1000 timing. Files: `tmp_claude.sh`.
+- 8d tuo: launcher knob `RELSEP=1` (new out dirs `obs_twobaryon_rs_2448_*`), pdebug 1 config, production chains on the
+  m0.3 frame-0 + cross dirs. Files: `run_two_baryon_mom_flux_claude.sh`.
+- 8e analysis (via the llnl session while pulls are blocked): $C_{r'r}(t)$ matrix (sink orbits/shells x source classes,
+  not square in general, not hermitian), the user's ASYMMETRIC left-column GEVP (asymm_gevp.pdf):
+  $C(t_0)^+C(t)\,v=\lambda v$ with rows+columns normalised at $t_0$ and a truncated SVD for the pseudo-inverse (as in
+  the Dec-15 GEVP study); ground level vs $2M_B$ (and ratio form). Files: `grid_claude/scattering/relsep_gevp_claude.py`.
+
+USER DECISIONS (2026-12-31): sink kinds = POINT ONLY to start ("trial and errors depending on the result"); source sets =
+BOTH (smeared w=3 + point); pilot = m0.3 frame 0 + 3 cross frames (6,0,0,0), (6,6,0,0), (6,6,6,0).
+
 ### DEFERRED TODO -- two-baryon spin channels (user 2026-12-16)
 "Baryons with nontrivial spin configurations -- say 1-, and their mixture": BB (S=0,2), BB* (B* = 1^- baryon), B*B*,
 coupled J^P=1^-. Draft plan `two_baryon_spin_channels_impl_plan_claude.md` (needs full-PD corner propagators, ~4x solves,
@@ -578,6 +646,11 @@ outputs for m0.1/m0.4 stay on disk but are excluded from analysis.
   User asks: more t_src or intermediate spatial points. Dumper hardcodes t_src=0 (point2all_prop_dumper_claude.cc:300).
 
 ---
+
+- 2026-12-31 QUARTER-DISTANCE CHECK m0.3 (llnl session, read-only on lustre5; script grid_claude/scattering/
+  quarter_ratio_claude.py; note grid_claude/scattering/quarter_distance_claude/quarter_distance_m03_claude.md): r=6
+  dE_eff 0.05-0.06 falling to 0.030(4) at t=22 (3 axes agree), edge rising to 0.015(5), r>=17 ~0 -> no plateau in
+  [14,20]; geometry split = non-convergence; dE(m0.3) bracketed ~0.015-0.03 by eye; repulsive robust.
 
 ## PARKED: September irrep plan (moving frames, group-theory module)
 

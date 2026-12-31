@@ -39,6 +39,12 @@
  *                            writes C2Bx_sk<k>_set<s>_A<a>_B<b> (64 pairs), CBA_/CBB_ single baryons; same t0 needed
  *   --brute                  P = 0 vs brute-force double sink sum (host LU), pairs (0,1),(0,7)
  *                            of set 0, every sink kind; pair (a,a) = 0. Small lattices only.
+ *                            With --relsep also C_r(t) vs brute sum_x det Q(x, x+r) at a few r.
+ *   --relsep                 Chunk 8 (2026-12-31): RELATIVE-SEPARATION P = 0 sink C_r(t) = 24^4 sum_x det Q(x, x+r)
+ *                            for all r (FFT), reduced to cubic orbits of r, summed over the source pairs of each
+ *                            source class (pair separation^2): RS_sk<k>_set<s>_cls<c> (orbit-major nOrb x T) + rsmeta.
+ *                            Per-pair self-check sum_orbits == C0. Single rank. Default kind: 0 (point sink).
+ *   --relsep-kind <k>        repeatable: sink kinds with RS output (default 0 only)
  */
 
 #include <Grid/Grid.h>
@@ -165,6 +171,70 @@ static std::vector<ComplexD> BruteP0(const LatticeColourMatrix &qa, const Lattic
   return C;
 }
 
+// Brute-force relative-separation reference (Chunk 8): C_r(t) = 24^4 sum_x det Q(x, x + r), host LU,
+// small lattices only, single rank. r = spatial separation (components in [0, L)).
+static std::vector<ComplexD> BruteRelSep(const LatticeColourMatrix &qa, const LatticeColourMatrix &qb,
+                                         const Coordinate &latt, const std::array<int,3> &r)
+{
+  GridBase *grid = qa.Grid();
+  assert( grid->ProcessorCount() == 1 && "--brute needs a single rank" );
+  int64_t vol = grid->gSites();
+  std::vector<LatticeColourMatrix::scalar_object> ha(vol);
+  std::vector<LatticeColourMatrix::scalar_object> hb(vol);
+  unvectorizeToLexOrdArray(ha, qa);
+  unvectorizeToLexOrdArray(hb, qb);
+  int T  = latt[Tdir];
+  int Lx = latt[0];
+  int Ly = latt[1];
+  int Lz = latt[2];
+  int V3 = Lx * Ly * Lz;
+  std::vector<ComplexD> C(T, ComplexD(0.0, 0.0));
+  CMat Q(8, std::vector<ComplexD>(8));
+  for(int t=0; t<T; t++){
+    ComplexD acc(0.0, 0.0);
+    for(int z=0; z<Lz; z++){
+      for(int y=0; y<Ly; y++){
+        for(int x=0; x<Lx; x++){
+          int64_t l1 = x + Lx * (y + Ly * z) + (int64_t)V3 * t;
+          int x2 = (x + r[0]) % Lx;
+          int y2 = (y + r[1]) % Ly;
+          int z2 = (z + r[2]) % Lz;
+          int64_t l2 = x2 + Lx * (y2 + Ly * z2) + (int64_t)V3 * t;
+          for(int i=0; i<Nc; i++){
+            for(int j=0; j<Nc; j++){
+              Q[i][j]       = ha[l1]()()(i,j);
+              Q[i][j+Nc]    = hb[l1]()()(i,j);
+              Q[i+Nc][j]    = ha[l2]()()(i,j);
+              Q[i+Nc][j+Nc] = hb[l2]()()(i,j);
+            }
+          }
+          acc += detLU(Q);
+        }
+      }
+    }
+    C[t] = POW24_4 * acc;
+  }
+  return C;
+}
+
+// Chunk 8 self-check: max_t |sum_orbits C_orb(t) - C0(t)| / max_t |C0(t)| (orbit sums cover every r once).
+static RealD relSepSumCheck(const std::vector<ComplexD> &orb, int nOrb, int T, const std::vector<ComplexD> &c0)
+{
+  RealD c0max = 0.0;
+  for(int t=0; t<T; t++){
+    c0max = std::max(c0max, (RealD)abs(c0[t]));
+  }
+  RealD worst = 0.0;
+  for(int t=0; t<T; t++){
+    ComplexD sum(0.0, 0.0);
+    for(int o=0; o<nOrb; o++){
+      sum += orb[(int64_t)o * T + t];
+    }
+    worst = std::max(worst, (RealD)(abs(sum - c0[t]) / (c0max + 1e-300)));
+  }
+  return worst;
+}
+
 // Row-major 8x8 Q from the four colour blocks; block map of two_baryon_corr_prod_claude.cc:
 //   rows 0-3 = sink x1, rows 4-7 = sink x2, cols 0-3 = source a, cols 4-7 = source b.
 static void assembleQ8(const CMat &OO, const CMat &OM, const CMat &MO, const CMat &MM,
@@ -233,6 +303,20 @@ public:
     double,              checkMaxRel);    // per-site Laplace self-check
 };
 
+// Chunk 8 relative-separation sink metadata (separate record "rsmeta" so MomMeta stays unchanged).
+class RelSepMeta: Serializable {
+public:
+  GRID_SERIALIZABLE_CLASS_MEMBERS(RelSepMeta,
+    int,                 nOrb,
+    std::vector<int>,    orbitFlat,       // 3*nOrb: sorted min-image (n1,n2,n3)
+    std::vector<int>,    orbitMult,       // nOrb
+    std::vector<int>,    kinds,           // sink kinds with RS output
+    int,                 nClass,
+    std::vector<int>,    classR2,         // source-pair separation^2 per class
+    std::vector<int>,    classNpair,      // pairs summed per class
+    double,              sumCheckMaxRel); // max over pairs of |sum_orbits - C0| / max|C0|
+};
+
 // Read one q00 source set (n_src single-precision records), promote to double.
 // Copied from two_baryon_gevp_contract_claude.cc.
 static void readQ00Set(const std::string &infile,
@@ -285,6 +369,82 @@ static Coordinate cornerCoordO(int corner, int t, const Coordinate &latt, const 
   return X;
 }
 
+// Squared minimum-image separation of source corner a (frame origin oA) and corner b (frame origin oB).
+static int pairSepR2(int a, int b, const Coordinate &latt, const std::vector<int> &oA, const std::vector<int> &oB)
+{
+  Coordinate XA = cornerCoordO(a, 0, latt, oA);
+  Coordinate XB = cornerCoordO(b, 0, latt, oB);
+  int r2 = 0;
+  for(int mu=0; mu<3; mu++){
+    int d = RelSepOrbits::MinImage(XB[mu] - XA[mu], latt[mu]);
+    r2 += d * d;
+  }
+  return r2;
+}
+
+// Chunk 8: relative-separation sink of one source pair: FFT correlation (w[6] = C(r,t) afterwards), orbit
+// reduction, per-pair self-check against its P = 0 sink c0, accumulation into its source-class sum acc.
+// w = 7 work fields (D1, D2, W, F1, F2, acc, C).
+static void relSepPair(TwoBaryonBlocks &blocks, FFT &fft, const RelSepOrbits &orb,
+                       const LatticeColourMatrix &qa, const LatticeColourMatrix &qb,
+                       std::vector<LatticeComplex> &w, int T, const std::vector<ComplexD> &c0,
+                       std::vector<ComplexD> &acc, RealD &sumCheck)
+{
+  blocks.RelSepCorr(qa, qb, fft, w[0], w[1], w[2], w[3], w[4], w[5], w[6]);
+  std::vector<ComplexD> orbv((size_t)orb.nOrb * T, ComplexD(0.0, 0.0));
+  orb.Reduce(w[6], orbv);
+  RealD rel = relSepSumCheck(orbv, orb.nOrb, T, c0);
+  sumCheck = std::max(sumCheck, rel);
+  for(size_t i=0; i<orbv.size(); i++){
+    acc[i] += orbv[i];
+  }
+}
+
+// Chunk 8 --brute: C(r,t) (field from relSepPair) vs BruteRelSep at a few r; returns max over r, t of
+// |FFT - brute| / max_{r,t} |C(r,t)| (natural scale of the field: FFT rounding is absolute at that level, and
+// C_r vanishes at r = 0, so a per-r scale would compare rounding noise with rounding noise).
+static RealD relSepBrute(const LatticeColourMatrix &qa, const LatticeColourMatrix &qb, const LatticeComplex &C,
+                         const Coordinate &latt, const std::vector<ComplexD> &c0)
+{
+  int T = latt[Tdir];
+  int h = latt[0] / 2;
+  std::vector<std::array<int,3>> rs = { {0,0,0}, {1,0,0}, {1,2,3}, {h,0,0}, {h,h,h} };
+  // RealD c0max = 0.0;
+  // for(int t=0; t<T; t++){
+  //   c0max = std::max(c0max, (RealD)abs(c0[t]));
+  // }
+  std::vector<LatticeComplex::scalar_object> hostC(C.Grid()->gSites());
+  unvectorizeToLexOrdArray(hostC, C);
+  RealD fmax = 0.0;
+  for(size_t l=0; l<hostC.size(); l++){
+    fmax = std::max(fmax, (RealD)abs(TensorRemove(hostC[l])));
+  }
+  RealD worst = 0.0;
+  for(size_t ir=0; ir<rs.size(); ir++){
+    std::vector<ComplexD> ref = BruteRelSep(qa, qb, latt, rs[ir]);
+    // RealD scale = 1.0e-12 * c0max;
+    // for(int t=0; t<T; t++){
+    //   scale = std::max(scale, (RealD)abs(ref[t]));
+    // }
+    RealD scale = fmax;
+    RealD rel = 0.0;
+    for(int t=0; t<T; t++){
+      Coordinate X(Nd, 0);
+      X[0] = rs[ir][0];
+      X[1] = rs[ir][1];
+      X[2] = rs[ir][2];
+      X[Tdir] = t;
+      TComplex v;
+      peekSite(v, C, X);
+      rel = std::max(rel, (RealD)(abs(TensorRemove(v) - ref[t]) / (scale + 1e-300)));
+    }
+    std::cout << GridLogMessage << "BRUTE relsep r=(" << rs[ir][0] << "," << rs[ir][1] << "," << rs[ir][2]
+              << ") max |FFT - brute| / max|C| = " << rel << std::endl;
+    worst = std::max(worst, rel);
+  }
+  return worst;
+}
+
 // Time relative to the source time: out[t] = v[(t + t0) mod T].
 static std::vector<ComplexD> rollT(const std::vector<ComplexD> &v, int t0)
 {
@@ -322,6 +482,8 @@ int main(int argc, char ** argv)
   std::string pairMode = "all";
   int nCheck = 4;
   bool doBrute = false;
+  bool doRelSep = false;              // Chunk 8 (2026-12-31)
+  std::vector<int> relSepKinds;
   sinkWidth.push_back(0.0);
   sinkNiter.push_back(0);
   for(int i=0; i<argc; i++){
@@ -333,6 +495,8 @@ int main(int argc, char ** argv)
     if( arg == "--pairs" )  pairMode = argv[i+1];
     if( arg == "--check" )  nCheck = std::stoi(argv[i+1]);
     if( arg == "--brute" )  doBrute = true;
+    if( arg == "--relsep" ) doRelSep = true;
+    if( arg == "--relsep-kind" ) relSepKinds.push_back(std::stoi(argv[i+1]));
     if( arg == "--sink-smear" ){
       RealD w = std::stod(argv[i+1]);
       int   N = std::stoi(argv[i+2]);
@@ -344,6 +508,10 @@ int main(int argc, char ** argv)
   if( srcFiles.empty() ) srcFiles.push_back("ColdConfig.prop.lime");
   assert( pairMode == "all" || pairMode == "anchored" );
   int nSinkKind = sinkWidth.size();
+  if( doRelSep && relSepKinds.empty() ) relSepKinds.push_back(0);
+  for(size_t i=0; i<relSepKinds.size(); i++){
+    assert( relSepKinds[i] >= 0 && relSepKinds[i] < nSinkKind && "--relsep-kind out of range" );
+  }
 
   // ------------------------------------------------------------------
   // Grids (double for contraction, single to read the F records).
@@ -471,6 +639,52 @@ int main(int argc, char ** argv)
 
   TwoBaryonBlocks blocks;
 
+  // ---- Chunk 8 (2026-12-31): relative-separation sink setup. Source classes = distinct pair separation^2
+  //      (same-frame: the source pairs; cross: all 64 (A corner, B corner) pairs, frame B at originB). ----
+  std::unique_ptr<RelSepOrbits> rsOrb;
+  std::unique_ptr<FFT>          rsFFT;
+  std::vector<LatticeComplex>   rsW;
+  std::vector<int>              rsClassR2;
+  std::vector<int>              rsClassNpair;
+  std::vector<int>              rsPairClass;   // same-frame: per pair index ip; cross: per a*8+b
+  std::vector<std::vector<std::vector<std::vector<ComplexD>>>> rsAcc;   // [kind idx][set][class][nOrb*T]
+  RealD rsSumCheck = 0.0;
+  RealD rsTime = 0.0;
+  if( doRelSep ){
+    rsOrb.reset(new RelSepOrbits(latt));
+    rsFFT.reset(new FFT(UGrid));
+    rsW.assign(7, LatticeComplex(UGrid));
+    int nrs = cross ? n_src * n_src : nPair;
+    std::vector<int> r2pair(nrs);
+    for(int i=0; i<nrs; i++){
+      int a = cross ? i / n_src : pairs[i][0];
+      int b = cross ? i % n_src : pairs[i][1];
+      r2pair[i] = pairSepR2(a, b, latt, origin, cross ? originB : origin);
+    }
+    rsClassR2 = r2pair;
+    std::sort(rsClassR2.begin(), rsClassR2.end());
+    rsClassR2.erase(std::unique(rsClassR2.begin(), rsClassR2.end()), rsClassR2.end());
+    rsClassNpair.assign(rsClassR2.size(), 0);
+    rsPairClass.assign(nrs, -1);
+    for(int i=0; i<nrs; i++){
+      int c = std::lower_bound(rsClassR2.begin(), rsClassR2.end(), r2pair[i]) - rsClassR2.begin();
+      rsPairClass[i] = c;
+      rsClassNpair[c]++;
+    }
+    rsAcc.assign(relSepKinds.size(), std::vector<std::vector<std::vector<ComplexD>>>(nSet,
+                 std::vector<std::vector<ComplexD>>(rsClassR2.size(),
+                 std::vector<ComplexD>((size_t)rsOrb->nOrb * T, ComplexD(0.0, 0.0)))));
+    std::cout << GridLogMessage << "RELSEP sink: " << rsOrb->nOrb << " cubic orbits of r, kinds";
+    for(size_t i=0; i<relSepKinds.size(); i++){
+      std::cout << " " << relSepKinds[i];
+    }
+    std::cout << "; source classes (r^2:npair)";
+    for(size_t c=0; c<rsClassR2.size(); c++){
+      std::cout << " " << rsClassR2[c] << ":" << rsClassNpair[c];
+    }
+    std::cout << std::endl;
+  }
+
   // Self-check sites: nCheck random (x1, x2) at a common random t, plus one x1 == x2.
   std::vector<Coordinate> checkX1;
   std::vector<Coordinate> checkX2;
@@ -520,6 +734,10 @@ int main(int argc, char ** argv)
 
     for(int s=0; s<nSet; s++){
       RealD t0 = usecond();
+      int ik = -1;                       // Chunk 8: index of kind k in relSepKinds (-1 = no RS output)
+      for(size_t i=0; i<relSepKinds.size(); i++){
+        if( relSepKinds[i] == k ) ik = i;
+      }
 
       // Sink kind k of set s: raw q00 (k = 0) or sink-smeared copy.
       for(int Y=0; Y<n_src; Y++){
@@ -553,6 +771,18 @@ int main(int argc, char ** argv)
             std::vector<std::vector<ComplexD>> Dt;
             blocks.P0Sums(qk[a], qkB[b], D, T, Dt, nullptr, nullptr);
             C0x[k][s][a * n_src + b] = blocks.AssembleP0(Dt);
+            if( doRelSep && ik >= 0 ){
+              int i = a * n_src + b;
+              RealD tr0 = usecond();
+              relSepPair(blocks, *rsFFT, *rsOrb, qk[a], qkB[b], rsW, T, C0x[k][s][i],
+                         rsAcc[ik][s][rsPairClass[i]], rsSumCheck);
+              rsTime += usecond() - tr0;
+              if( doBrute && s == 0 && a == 0 && b == 1 ){
+                RealD relb = relSepBrute(qk[a], qkB[b], rsW[6], latt, C0x[k][s][i]);
+                checkMaxRel = std::max(checkMaxRel, relb);
+                std::cout << GridLogMessage << "BRUTE relsep cross kind " << k << " pair(A0,B1) max rel = " << relb << std::endl;
+              }
+            }
             if( b == 0 ){
               for(int t=0; t<T; t++){
                 CBA[k][s][a][t] = 24.0 * Dt[0][t];
@@ -600,6 +830,18 @@ int main(int argc, char ** argv)
           blocks.P0Sums(qk[a], qk[b], D, T, Dt, nullptr, nullptr);
         }
         C0[k][s][ip] = blocks.AssembleP0(Dt);
+        if( doRelSep && ik >= 0 ){
+          RealD tr0 = usecond();
+          relSepPair(blocks, *rsFFT, *rsOrb, qk[a], qk[b], rsW, T, C0[k][s][ip],
+                     rsAcc[ik][s][rsPairClass[ip]], rsSumCheck);
+          rsTime += usecond() - tr0;
+          if( doBrute && s == 0 && ip == 0 ){
+            RealD relb = relSepBrute(qk[a], qk[b], rsW[6], latt, C0[k][s][ip]);
+            checkMaxRel = std::max(checkMaxRel, relb);
+            std::cout << GridLogMessage << "BRUTE relsep kind " << k << " pair(" << a << "," << b
+                      << ") max rel = " << relb << std::endl;
+          }
+        }
 
         // Single baryon p = 0: 24 * sum det q^a = 24 Dt_{0123}; 24 Dt_{4567} for corner b.
         if( !haveCB[a] ){
@@ -750,6 +992,11 @@ int main(int argc, char ** argv)
                 << nPair << " pairs done in " << (t1 - t0) / 1.0e6 << " s" << std::endl;
     }
   }
+  if( doRelSep ){
+    checkMaxRel = std::max(checkMaxRel, rsSumCheck);
+    std::cout << GridLogMessage << "RELSEP per-pair check |sum_orbits - C0| / max|C0| = " << rsSumCheck
+              << "; relsep time " << rsTime / 1.0e6 << " s" << std::endl;
+  }
   std::cout << GridLogMessage << "SELF-CHECK max rel = " << checkMaxRel
             << ( checkMaxRel < 1.0e-8 ? "  PASSED" : "  FAILED" ) << std::endl;
 
@@ -834,6 +1081,42 @@ int main(int argc, char ** argv)
             std::ostringstream nbb;
             nbb << "CBB_sk" << k << "_set" << s << "_corner" << Y;
             writeCorr(*WR, nbb.str(), rollT(CBBx[k][s][Y], origin[Tdir]));
+          }
+        }
+      }
+    }
+    if( doRelSep ){
+      // Chunk 8: RS_sk<k>_set<s>_cls<c> = sum over the source pairs of class c of the orbit sums
+      // C_orb(t) = sum_{r in orbit} C_r(t), orbit-major (nOrb x T), each orbit series in t - t_origin.
+      RelSepMeta rm;
+      rm.nOrb = rsOrb->nOrb;
+      for(int o=0; o<rsOrb->nOrb; o++){
+        for(int m=0; m<3; m++){
+          rm.orbitFlat.push_back(rsOrb->orbit[o][m]);
+        }
+      }
+      rm.orbitMult = rsOrb->mult;
+      rm.kinds = relSepKinds;
+      rm.nClass = rsClassR2.size();
+      rm.classR2 = rsClassR2;
+      rm.classNpair = rsClassNpair;
+      rm.sumCheckMaxRel = rsSumCheck;
+      write(*WR, std::string("rsmeta"), rm);
+      for(size_t ik=0; ik<relSepKinds.size(); ik++){
+        for(int s=0; s<nSet; s++){
+          for(size_t c=0; c<rsClassR2.size(); c++){
+            std::vector<ComplexD> flat((size_t)rsOrb->nOrb * T);
+            for(int o=0; o<rsOrb->nOrb; o++){
+              std::vector<ComplexD> ser(rsAcc[ik][s][c].begin() + (size_t)o * T,
+                                        rsAcc[ik][s][c].begin() + (size_t)(o + 1) * T);
+              std::vector<ComplexD> rol = rollT(ser, origin[Tdir]);
+              for(int t=0; t<T; t++){
+                flat[(size_t)o * T + t] = rol[t];
+              }
+            }
+            std::ostringstream nm;
+            nm << "RS_sk" << relSepKinds[ik] << "_set" << s << "_cls" << c;
+            writeCorr(*WR, nm.str(), flat);
           }
         }
       }

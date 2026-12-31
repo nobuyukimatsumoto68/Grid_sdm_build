@@ -20,6 +20,11 @@
  * The x1 = x2 term vanishes automatically (equal rows). S = {0,1,2,3} is det q^a, i.e. the
  * single-baryon density / 24.
  *
+ * Relative-separation P = 0 sink (Chunk 8, 2026-12-31): RelSepCorr() correlates the same blocks in
+ * x by spatial FFT, C(r,t) = 24^4 sum_x sum_S eps_S D_S(x) D_Sbar(x+r) for all r (sum_r = C0);
+ * RelSepOrbits reduces C(r,t) to cubic-group orbits of r (HAL QCD NBS wave function,
+ * N. Ishii, S. Aoki, T. Hatsuda, PRL 99 (2007) 022001, nucl-th/0611096).
+ *
  * References:
  *   W. Detmold, K. Orginos, PRD 87 (2013) 114512, arXiv:1207.1452 (multi-baryon blocks);
  *   T. Doi, M. G. Endres, CPC 184 (2013) 117, arXiv:1205.0585 (unified contraction);
@@ -35,6 +40,7 @@
 #include <Grid/Grid.h>
 #include <vector>
 #include <array>
+#include <algorithm>
 
 NAMESPACE_BEGIN(Grid);
 
@@ -205,6 +211,42 @@ public:
     return det;
   }
 
+  // RELATIVE-SEPARATION P = 0 sink (Chunk 8, 2026-12-31):
+  //   C(r, t) = 24^4 sum_x sum_S eps_S D_S(x, t) D_Sbar(x + r, t)     for ALL spatial r at once,
+  // the two-baryon Nambu-Bethe-Salpeter wave function at total momentum zero (N. Ishii, S. Aoki,
+  // T. Hatsuda, PRL 99 (2007) 022001, nucl-th/0611096). sum_r C(r, t) = C0(t) of AssembleP0.
+  // Correlation by spatial FFT (Grid FFT::forward = sum_x e^{-ipx}; backward includes 1/V):
+  //   sum_x f(x) g(x + r) = FFT_bw[ conj(FFT(conj f)) FFT(g) ](r),
+  // accumulated in momentum space over the 35 complement pairs {S, Sbar} (both orders; eps_Sbar = eps_S),
+  // one backward FFT at the end. Work fields D1, D2, W, F1, F2, acc are overwritten; result in C,
+  // stored at the spatial site r (time slice t). Single rank or MPI: FFT handles both.
+  void RelSepCorr(const LatticeColourMatrix &qa, const LatticeColourMatrix &qb, FFT &fft,
+                  LatticeComplex &D1, LatticeComplex &D2, LatticeComplex &W,
+                  LatticeComplex &F1, LatticeComplex &F2, LatticeComplex &acc,
+                  LatticeComplex &C)
+  {
+    Coordinate mask({1,1,1,0});
+    acc = Zero();
+    for(int iS=0; iS<nsub; iS++){
+      int jS = comp[iS];
+      if( jS < iS ) continue;
+      Block(qa, qb, iS, D1);
+      Block(qa, qb, jS, D2);
+      // S at x, Sbar at x + r
+      W = conjugate(D1);
+      fft.FFT_dim_mask(F1, W, mask, FFT::forward);
+      fft.FFT_dim_mask(F2, D2, mask, FFT::forward);
+      acc = acc + sign[iS] * (conjugate(F1) * F2);
+      // Sbar at x, S at x + r
+      W = conjugate(D2);
+      fft.FFT_dim_mask(F1, W, mask, FFT::forward);
+      fft.FFT_dim_mask(F2, D1, mask, FFT::forward);
+      acc = acc + sign[jS] * (conjugate(F1) * F2);
+    }
+    fft.FFT_dim_mask(C, acc, mask, FFT::backward);
+    C = (24.0*24.0*24.0*24.0) * C;
+  }
+
   // Natural size of det Q8 for self-checks: sum_S |D_S| |D_Sbar| (the Laplace terms before their
   // cancellation). A det that is exactly 0 (e.g. free field, x1 == x2) is then compared against a
   // non-zero scale instead of against rounding noise (2026-12-16).
@@ -224,6 +266,80 @@ public:
       acc += abs(Det4Block(M1)) * abs(Det4Block(M2));
     }
     return acc;
+  }
+};
+
+// --------------------------------------------------------------------------
+// Cubic-group orbits of the relative separation r on an L^3 spatial lattice (Chunk 8, 2026-12-31).
+// Orbit label = sorted minimum-image triple (n1 <= n2 <= n3), n_i = min(|r_i| mod L, L - |r_i| mod L)
+// in [0, L/2]; L = 24 -> 455 orbits. Reduce() sums C(r, t) over each orbit on the host
+// (lexicographic order: x fastest, t slowest; single MPI rank, as the production contraction).
+// --------------------------------------------------------------------------
+class RelSepOrbits {
+public:
+  int L;
+  int V3;
+  int nOrb;
+  std::vector<std::array<int,3>> orbit;   // (n1, n2, n3)
+  std::vector<int>               mult;    // number of r in each orbit
+  std::vector<int>               siteOrbit; // spatial lex index rx + L (ry + L rz) -> orbit
+
+  static int MinImage(int r, int LL)
+  {
+    int m = ((r % LL) + LL) % LL;
+    return std::min(m, LL - m);
+  }
+
+  RelSepOrbits(const Coordinate &latt)
+  {
+    assert( latt[0] == latt[1] && latt[1] == latt[2] && "relative-separation orbits need L_x = L_y = L_z" );
+    L  = latt[0];
+    V3 = L * L * L;
+    int h = L / 2;
+    std::vector<int> idx((h+1) * (h+1) * (h+1), -1);
+    for(int n1=0; n1<=h; n1++){
+      for(int n2=n1; n2<=h; n2++){
+        for(int n3=n2; n3<=h; n3++){
+          idx[(n1 * (h+1) + n2) * (h+1) + n3] = orbit.size();
+          orbit.push_back(std::array<int,3>{ {n1, n2, n3} });
+        }
+      }
+    }
+    nOrb = orbit.size();
+    mult.assign(nOrb, 0);
+    siteOrbit.assign(V3, -1);
+    for(int rz=0; rz<L; rz++){
+      for(int ry=0; ry<L; ry++){
+        for(int rx=0; rx<L; rx++){
+          int n[3];
+          n[0] = MinImage(rx, L);
+          n[1] = MinImage(ry, L);
+          n[2] = MinImage(rz, L);
+          std::sort(n, n + 3);
+          int o = idx[(n[0] * (h+1) + n[1]) * (h+1) + n[2]];
+          assert( o >= 0 );
+          siteOrbit[rx + L * (ry + L * rz)] = o;
+          mult[o]++;
+        }
+      }
+    }
+  }
+
+  // out[o*T + t] += sum_{r in orbit o} C(r, t)   (out must be sized nOrb*T by the caller)
+  void Reduce(const LatticeComplex &C, std::vector<ComplexD> &out) const
+  {
+    GridBase *grid = C.Grid();
+    assert( grid->ProcessorCount() == 1 && "relative-separation orbit reduction needs a single rank" );
+    int T = grid->FullDimensions()[Tdir];
+    assert( (int)out.size() == nOrb * T );
+    std::vector<LatticeComplex::scalar_object> host(grid->gSites());
+    unvectorizeToLexOrdArray(host, C);
+    int64_t n = (int64_t)V3 * T;
+    for(int64_t l=0; l<n; l++){
+      int s = (int)(l % V3);
+      int t = (int)(l / V3);
+      out[(int64_t)siteOrbit[s] * T + t] += TensorRemove(host[l]);
+    }
   }
 };
 

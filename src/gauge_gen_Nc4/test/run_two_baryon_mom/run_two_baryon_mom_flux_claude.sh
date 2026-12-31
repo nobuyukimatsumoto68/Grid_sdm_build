@@ -28,6 +28,10 @@
 #   flux batch --env=ENS=m0p3000 ... ; --env=ENS=m0p2000 ...
 #   frames (after run_q00_frames_flux_claude.sh): flux batch --env=ENS=m0p3000 --env=FRAME=o0_0_0_24 run_two_baryon_mom_flux_claude.sh
 #   cross-frame (frame 0 x frame (6,0,0,0)): flux batch --env=ENS=m0p3000 --env=FRAMEB=o6_0_0_0 run_two_baryon_mom_flux_claude.sh
+#   RELATIVE-SEPARATION sink (Chunk 8, 2026-12-31): add --env=RELSEP=1 -> --relsep, out obs_twobaryon_rs_2448_<...>/
+#   (never the mom dirs), default point sink only (SINKS empty unless given), e.g. frame 0 and cross (6,0,0,0):
+#     flux batch --env=ENS=m0p3000 --env=RELSEP=1 run_two_baryon_mom_flux_claude.sh
+#     flux batch --env=ENS=m0p3000 --env=RELSEP=1 --env=FRAMEB=o6_0_0_0 run_two_baryon_mom_flux_claude.sh
 #   m0p1000 / m0p4000 only after the M5=1.8 re-dump (test/run_two_baryon_redump/); pass --env explicitly,
 #   ENS has NO default (job exits if unset). Dumps whose stored M5 != sea M5 are skipped.
 #FLUX: -t 120m
@@ -71,7 +75,17 @@ esac
 CONFROOT=${CONFROOT:-${LUSTRE}/conf_nc4nf1_2448}
 
 # ---------------- knobs ----------------
-SINKS=${SINKS:-"2.0 20 3.0 40 4.5 70"}   # (w N) pairs, one smeared sink kind each (user 2026-12-15)
+# Chunk 8 (2026-12-31): RELSEP=1 -> relative-separation sink (--relsep), own out dirs, point sink only by default.
+RELSEP=${RELSEP:-0}
+PREFIX=obs_twobaryon_mom_2448
+RSARGS=""
+if [ "${RELSEP}" = "1" ]; then
+    PREFIX=obs_twobaryon_rs_2448
+    RSARGS="--relsep"
+    SINKS=${SINKS-""}
+fi
+# SINKS=${SINKS:-"2.0 20 3.0 40 4.5 70"}   # (w N) pairs, one smeared sink kind each (user 2026-12-15)
+SINKS=${SINKS-"2.0 20 3.0 40 4.5 70"}    # unset -> default; RELSEP=1 -> empty (point sink only) unless given
 NCHECK=${NCHECK:-4}                       # per-site Laplace self-check sites per config
 NSLOTS=${NSLOTS:-8}                       # concurrent single-GCD configs (= -n above)
 
@@ -97,9 +111,11 @@ if [ -n "${FRAMEB}" ]; then
     ATAG=${FRAME:-o0_0_0_0}
     BTAG=${FRAMEB}
     [ "${BTAG}" = "0" ] && BTAG=o0_0_0_0
-    OUTDIR=${LUSTRE}/obs_twobaryon_mom_2448_b${betastr}_m${massstr}_x${ATAG}_${BTAG}
+    # OUTDIR=${LUSTRE}/obs_twobaryon_mom_2448_b${betastr}_m${massstr}_x${ATAG}_${BTAG}
+    OUTDIR=${LUSTRE}/${PREFIX}_b${betastr}_m${massstr}_x${ATAG}_${BTAG}
 fi
-OUTDIR=${OUTDIR:-${LUSTRE}/obs_twobaryon_mom_2448_b${betastr}_m${massstr}${FSUF}}
+# OUTDIR=${OUTDIR:-${LUSTRE}/obs_twobaryon_mom_2448_b${betastr}_m${massstr}${FSUF}}
+OUTDIR=${OUTDIR:-${LUSTRE}/${PREFIX}_b${betastr}_m${massstr}${FSUF}}
 mkdir -p "${OUTDIR}"
 
 LATT="24.24.24.48"
@@ -118,7 +134,7 @@ while [ $# -gt 0 ]; do
 done
 
 echo "--start " "$(date)" "$(date +%s)"
-echo "ensemble=${cfgfilename}  frame=${FRAME:-0}  M5_EXPECT=${M5_EXPECT}  sinks=[point ${SINKS}]  ncheck=${NCHECK}  NSLOTS=${NSLOTS}"
+echo "ensemble=${cfgfilename}  frame=${FRAME:-0}  M5_EXPECT=${M5_EXPECT}  sinks=[point ${SINKS}]  ncheck=${NCHECK}  NSLOTS=${NSLOTS}  relsep=${RELSEP}"
 echo "dumps  = ${DUMP_SM} (set0)  ${DUMP_PT} (set1)"
 echo "outdir = ${OUTDIR}"
 
@@ -167,7 +183,7 @@ for dump in ${dumps}; do
     # one task, one GCD; rename the finished file only if the binary exited cleanly
     ( flux run -n1 -g1 \
         "${APP}" --src "${dump}" --src "${dumppt}" --out "${tmp}" \
-        --config "${gauge}" ${SINKARGS} --pairs all --check "${NCHECK}" ${XARGS_B} \
+        --config "${gauge}" ${SINKARGS} --pairs all --check "${NCHECK}" ${XARGS_B} ${RSARGS} \
         ${PARAMS_GRID} > "${log}" 2>&1 \
       && mv "${tmp}" "${out}" \
       || echo "  FAILED config ${idx} (see ${log})" ) &
