@@ -6,7 +6,10 @@
 # T=0 24^3x48 streams: NT0 evenly spaced configs after the cut (scale setting).
 #
 # Usage: python3 select_flow_configs_claude.py            (existing lists are left alone; use a new FLOW_LISTS directory to change them)
-# Env: FLOW_IDX (listings), FLOW_CONF (configs go here), FLOW_OUT (h5 output), FLOW_LISTS (lists go here)
+#   Additional streams go into their own list directory, e.g. m = 0.05 at higher temperature:
+#     FLOW_SET=highT FLOW_LISTS=$FLOW_OUT/lists_highT python3 select_flow_configs_claude.py
+#   and the same FLOW_LISTS must then be set for the retrieval and run scripts.
+# Env: FLOW_SET (main, highT), FLOW_IDX (listings), FLOW_CONF (configs go here), FLOW_OUT (h5 output), FLOW_LISTS (lists go here)
 import os
 import re
 import sys
@@ -37,6 +40,21 @@ if os.path.exists(LISTS):
     sys.exit(f"{LISTS} exists; nothing written")
 
 allidx = os.listdir(IDX)
+
+FLOW_SET = os.environ.get("FLOW_SET", "main")
+if FLOW_SET == "highT":
+    # m = 0.05, 24^3x8 above the crossover, h and c; stream names are taken from the listings (beta has 2 or 3 decimals there)
+    want = (10.90, 11.00)
+    found = set()
+    for f in allidx:
+        k = re.match(HOT + r"_(b(\d+)p(\d+)c?_m0p0500)\.\d+xxx\.tar", f)
+        if k and any(abs(float(f"{k.group(2)}.{k.group(3)}") - b) < 1.0e-6 for b in want):
+            found.add(k.group(1))
+    if len(found) != 2 * len(want):
+        sys.exit(f"expected {2 * len(want)} streams for highT, found {sorted(found)}: are their listings in {IDX}?")
+    STREAMS = [(HOT, tag, 1000, 80) for tag in sorted(found)]
+elif FLOW_SET != "main":
+    sys.exit(f"unknown FLOW_SET {FLOW_SET}")
 total = 0.0
 plan = []
 for cset, tag, first, spacing in STREAMS:
