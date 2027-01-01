@@ -63,6 +63,10 @@ public:
   // than Lanczos. Default on; the driver may disable for speed. See grid_ira_faber_impl_plan_claude.md.
   bool full_reorth = true;
 
+  // Explicit residual check ||A x - lambda x|| of the accepted modes at the end (Nstop extra A-applies). Default on; a driver that
+  // recomputes A x itself (Rayleigh quotient) may switch it off.
+  bool final_residual = true;
+
   ImplicitlyRestartedArnoldi(LinearFunction<Field>& Op,
                              int _Nstop,
                              int _Nk,
@@ -430,6 +434,10 @@ public:
     Field r(grid);
     for (int s = 0; s < Nstop; ++s) {
       eval[s] = ComplexD(eval2[idxk[s]].real(), eval2[idxk[s]].imag());
+      if (!final_residual) {
+        std::cout << GridLogMessage << " IRA eval[" << std::setw(3) << s << "] = " << eval[s] << std::endl;
+        continue;
+      }
       _Op(evec[s], Ax);
       axpy(r, -eval[s], evec[s], Ax);
       RealD rn = std::sqrt(norm2(r));

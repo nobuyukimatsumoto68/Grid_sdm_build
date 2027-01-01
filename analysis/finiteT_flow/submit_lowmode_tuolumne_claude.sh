@@ -9,7 +9,8 @@
 # Build (once, in a TUOLUMNE login shell; on other machines hipcc does not exist):
 #   source /usr/workspace/lsd/matsumoto5/su4_32c/env.sh ; which hipcc
 #   make -C ../../src/gauge_gen_Nc4 -f Makefile_claude propagator_lowmode_claude
-# Env: LIST, NMAX (configs per GPU, 0 = all), GRIDSIZE (24.24.24.8), MASS (0.01, sea and valence), M5 (1.5), NSTOP NK NM (8 16 32), MAXIT (6)
+# Env: LIST, NMAX (configs per GPU, 0 = all), GRIDSIZE (24.24.24.8), MASS (0.01, sea and valence), M5 (1.5), NSTOP NK NM (8 16 32), MAXIT (6),
+#      MIXED (0 = double CG, 1 = mixed-precision CG; same solver tolerance)
 #FLUX: -N 1
 #FLUX: --exclusive
 #FLUX: --output=lowmode_{{id}}.out
@@ -26,6 +27,7 @@ NSTOP=${NSTOP:-8}
 NK=${NK:-16}
 NM=${NM:-32}
 MAXIT=${MAXIT:-6}
+MIXED=${MIXED:-0}
 NGPU=4
 
 date
@@ -71,7 +73,7 @@ worker() {
         local log=$(dirname "${h5}")/logs/$(basename "${h5}" .h5)_${STAMP}.log
         local t0=$(date +%s)
         if flux run -N 1 -n 1 -g 1 "${BIN}" --config "${cfg}" --out "${h5}" --mv "${MASS}" --msea "${MASS}" --M5 "${M5}" --Ls 16 \
-            --nstop "${NSTOP}" --nk "${NK}" --nm "${NM}" --eresid 1e-6 --maxit "${MAXIT}" --inner_tol 1e-8 \
+            --nstop "${NSTOP}" --nk "${NK}" --nm "${NM}" --eresid 1e-6 --maxit "${MAXIT}" --inner_tol 1e-8 --mixed "${MIXED}" \
             --grid "${GRIDSIZE}" --mpi 1.1.1.1 --threads 8 --accelerator-threads 8 --debug-mem --shm 2048 > "${log}" 2>&1; then
             local dt=$(( $(date +%s) - t0 ))
             if [ "${dt}" -gt "${longest}" ]; then

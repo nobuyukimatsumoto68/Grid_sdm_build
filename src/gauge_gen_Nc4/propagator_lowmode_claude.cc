@@ -19,9 +19,14 @@
    - Implicitly restarted Arnoldi: D. C. Sorensen, SIAM J. Matrix Anal. Appl. 13 (1992) 357
      (ImplicitlyRestartedArnoldi_claude.h in this directory).
    - Mobius DWF and its 4D effective operator: R. C. Brower, H. Neff, K. Orginos, arXiv:1206.5214.
+   - Mixed-precision CG (--mixed 1): Grid's MixedPrecisionConjugateGradient, restarted defect correction (single-precision inner CG,
+     double-precision residual); cf. M. A. Clark et al., Comput. Phys. Commun. 181 (2010) 1517, arXiv:0911.3191.
 
   CLI: --config <NERSC file> [--mv 0.01] [--msea 0.01] [--M5 1.5] [--Ls 16] [--nstop 8] [--nk 16] [--nm 32]
        [--eresid 1e-6] [--maxit 8] [--inner_tol 1e-8] [--inner_maxit 100000] [--out <file.h5>]
+       [--mixed 0|1] [--mp_inner_tol 1e-5] [--mp_norm_mult 2.0]
+  --inner_tol is the tolerance of each 5D solve, with --mixed 0 and 1 alike. --mp_inner_tol: tolerance of the single-precision CG.
+  --mp_norm_mult: the single-precision loop stops at |r|^2 < mp_norm_mult * (inner_tol |b|)^2; a double CG then finishes the solve.
   Output (boss rank, HDF5), sorted by decreasing |s|: s_re, s_im, x_re, x_im, chi, resid_rel, and the run parameters.
   Log lines prefixed "PROP s".
 *************************************************************************************/
@@ -31,6 +36,53 @@
 #include "ImplicitlyRestartedArnoldi_claude.h"   // not part of upstream Grid; copy kept next to this file
 
 using namespace Grid;
+
+// Solver of the red-black Schur normal equations, called by SchurRedBlackDiagMooeeSolve; counts iterations and time.
+//   mixed = 0: double-precision CG.  mixed = 1: MixedPrecisionConjugateGradient; LinF is the same Schur operator in single precision.
+// The final step of the mixed solver is a double CG to the same tolerance, so both give the same accuracy.
+class SchurCG : public OperatorFunction<LatticeFermionD> {
+public:
+  using OperatorFunction<LatticeFermionD>::operator();
+  SchurDiagMooeeOperator<MobiusFermionF, LatticeFermionF> LinF;
+  GridBase* FrbGridF;
+  int mixed;
+  RealD tol;
+  int maxit;
+  RealD mp_inner_tol;
+  RealD mp_norm_mult;
+  int ncall;
+  long it_double;   // CG iterations in double precision
+  long it_single;   // CG iterations in single precision
+  RealD seconds;
+
+  SchurCG(MobiusFermionF& DF, GridBase* FrbGridF_, int mixed_, RealD tol_, int maxit_, RealD mp_inner_tol_, RealD mp_norm_mult_)
+    : LinF(DF), FrbGridF(FrbGridF_), mixed(mixed_), tol(tol_), maxit(maxit_), mp_inner_tol(mp_inner_tol_), mp_norm_mult(mp_norm_mult_),
+      ncall(0), it_double(0), it_single(0), seconds(0.0) {}
+
+  void operator()(LinearOperatorBase<LatticeFermionD>& LinD, const LatticeFermionD& in, LatticeFermionD& out) {
+    RealD t = usecond();
+    if (mixed) {
+      MixedPrecisionConjugateGradient<LatticeFermionD, LatticeFermionF> MPCG(tol, maxit, 50, FrbGridF, LinF, LinD);
+      MPCG.InnerTolerance = mp_inner_tol;
+      MPCG.OuterLoopNormMult = mp_norm_mult;
+      MPCG(in, out);
+      it_single += MPCG.TotalInnerIterations;
+      it_double += MPCG.TotalFinalStepIterations;
+    } else {
+      ConjugateGradient<LatticeFermionD> CG(tol, maxit);
+      CG(LinD, in, out);
+      it_double += CG.IterationsToComplete;
+    }
+    seconds += (usecond() - t) * 1.0e-6;
+    ncall = ncall + 1;
+  }
+
+  void report(const std::string& name) {
+    RealD n = std::max(ncall, 1);
+    std::cout << GridLogMessage << "SOLVER " << name << ": mixed=" << mixed << "  solves " << ncall << "  iterations per solve: single "
+              << it_single / n << "  double " << it_double / n << "  CG time per solve " << seconds / n << " s" << std::endl;
+  }
+};
 
 // S(m_v) as a LinearFunction on 4D fields; one 5D red-black Schur CG solve per application.
 class PropagatorOp : public LinearFunction<LatticeFermionD> {
@@ -72,6 +124,9 @@ int main(int argc, char** argv) {
   int maxit = 8;
   RealD inner_tol = 1.0e-8;
   int inner_maxit = 100000;
+  int mixed = 0;
+  RealD mp_inner_tol = 1.0e-5;
+  RealD mp_norm_mult = 2.0;
   std::string out_h5 = "";
 
   if (!GridCmdOptionExists(argv, argv + argc, "--config")) {
@@ -91,6 +146,9 @@ int main(int argc, char** argv) {
   if (GridCmdOptionExists(argv, argv + argc, "--maxit")) maxit = std::stoi(GridCmdOptionPayload(argv, argv + argc, "--maxit"));
   if (GridCmdOptionExists(argv, argv + argc, "--inner_tol")) inner_tol = std::stod(GridCmdOptionPayload(argv, argv + argc, "--inner_tol"));
   if (GridCmdOptionExists(argv, argv + argc, "--inner_maxit")) inner_maxit = std::stoi(GridCmdOptionPayload(argv, argv + argc, "--inner_maxit"));
+  if (GridCmdOptionExists(argv, argv + argc, "--mixed")) mixed = std::stoi(GridCmdOptionPayload(argv, argv + argc, "--mixed"));
+  if (GridCmdOptionExists(argv, argv + argc, "--mp_inner_tol")) mp_inner_tol = std::stod(GridCmdOptionPayload(argv, argv + argc, "--mp_inner_tol"));
+  if (GridCmdOptionExists(argv, argv + argc, "--mp_norm_mult")) mp_norm_mult = std::stod(GridCmdOptionPayload(argv, argv + argc, "--mp_norm_mult"));
   if (GridCmdOptionExists(argv, argv + argc, "--out")) out_h5 = GridCmdOptionPayload(argv, argv + argc, "--out");
   if (out_h5 == "") {
     std::string base = cfg.substr(cfg.find_last_of('/') + 1);
@@ -104,6 +162,11 @@ int main(int argc, char** argv) {
   GridRedBlackCartesian* UrbGrid = SpaceTimeGrid::makeFourDimRedBlackGrid(UGrid);
   GridCartesian* FGrid = SpaceTimeGrid::makeFiveDimGrid(Ls, UGrid);
   GridRedBlackCartesian* FrbGrid = SpaceTimeGrid::makeFiveDimRedBlackGrid(Ls, UGrid);
+  GridCartesian* UGridF = SpaceTimeGrid::makeFourDimGrid(
+      GridDefaultLatt(), GridDefaultSimd(Nd, vComplexF::Nsimd()), GridDefaultMpi());
+  GridRedBlackCartesian* UrbGridF = SpaceTimeGrid::makeFourDimRedBlackGrid(UGridF);
+  GridCartesian* FGridF = SpaceTimeGrid::makeFiveDimGrid(Ls, UGridF);
+  GridRedBlackCartesian* FrbGridF = SpaceTimeGrid::makeFiveDimRedBlackGrid(Ls, UGridF);
 
   LatticeGaugeFieldD Umu(UGrid);
   FieldMetaData header;
@@ -111,7 +174,8 @@ int main(int argc, char** argv) {
   std::cout << GridLogMessage << "loaded " << cfg << "  Nc=" << Nc << std::endl;
   std::cout << GridLogMessage << "propagator_lowmode: mv=" << mv << " msea=" << msea << " M5=" << M5 << " Ls=" << Ls
             << " b=" << b << " c=" << c << " Nstop=" << Nstop << " Nk=" << Nk << " Nm=" << Nm << " eresid=" << eresid
-            << " maxit=" << maxit << " inner_tol=" << inner_tol << " out=" << out_h5 << std::endl;
+            << " maxit=" << maxit << " inner_tol=" << inner_tol << " mixed=" << mixed << " mp_inner_tol=" << mp_inner_tol
+            << " mp_norm_mult=" << mp_norm_mult << " out=" << out_h5 << std::endl;
 
   GridParallelRNG RNG4(UGrid);
   RNG4.SeedFixedIntegers({1, 2, 3, 4});
@@ -119,7 +183,13 @@ int main(int argc, char** argv) {
   MobiusFermionD::ImplParams Params(boundary);
   MobiusFermionD Ddwf(Umu, *FGrid, *FrbGrid, *UGrid, *UrbGrid, mv, M5, b, c, Params);
 
-  ConjugateGradient<LatticeFermionD> CG(inner_tol, inner_maxit);
+  LatticeGaugeFieldF UmuF(UGridF);
+  precisionChange(UmuF, Umu);
+  MobiusFermionF::ImplParams ParamsF(boundary);
+  MobiusFermionF DdwfF(UmuF, *FGridF, *FrbGridF, *UGridF, *UrbGridF, mv, M5, b, c, ParamsF);
+
+  // ConjugateGradient<LatticeFermionD> CG(inner_tol, inner_maxit);
+  SchurCG CG(DdwfF, FrbGridF, mixed, inner_tol, inner_maxit, mp_inner_tol, mp_norm_mult);
   SchurRedBlackDiagMooeeSolve<LatticeFermionD> solver(CG);
   PropagatorOp S(Ddwf, solver, FGrid);
 
@@ -150,6 +220,7 @@ int main(int argc, char** argv) {
   RealD t0 = usecond();
   std::cout << GridLogMessage << "==== IRA on S(mv=" << mv << ") ====" << std::endl;
   ImplicitlyRestartedArnoldi<LatticeFermionD> IRA(S, Nstop, Nk, Nm, eresid, maxit, IRAlargestModulus);
+  IRA.final_residual = false;   // the Rayleigh-quotient loop below computes the residuals (was: both, Nstop solves twice)
   std::vector<ComplexD> sval(Nm);
   std::vector<LatticeFermionD> W(Nm, LatticeFermionD(UGrid));
   LatticeFermionD src(UGrid);
@@ -157,8 +228,10 @@ int main(int argc, char** argv) {
   int Nconv = 0;
   IRA.calc(sval, W, src, Nconv);
   int nsolve_ira = S.nsolve;
+  // std::cout << GridLogMessage << "  IRA Nconv=" << Nconv << " keeping " << Nstop << "  solves " << nsolve_ira
+  //           << " (last " << Nstop << " = residual check)  IRA time " << (usecond() - t0) * 1.0e-6 << " s" << std::endl;
   std::cout << GridLogMessage << "  IRA Nconv=" << Nconv << " keeping " << Nstop << "  solves " << nsolve_ira
-            << " (last " << Nstop << " = residual check)  IRA time " << (usecond() - t0) * 1.0e-6 << " s" << std::endl;
+            << "  IRA time " << (usecond() - t0) * 1.0e-6 << " s" << std::endl;
 
   // ---------------- Rayleigh quotient, chirality, relative residual (Nstop more solves) ----------------
   std::vector<ComplexD> s(Nstop);
@@ -176,6 +249,8 @@ int main(int argc, char** argv) {
     r = g5 * W[i];
     chi[i] = real(innerProduct(W[i], r));
   }
+
+  CG.report("all solves");
 
   std::vector<std::pair<RealD, int>> ord(Nstop);
   for (int i = 0; i < Nstop; ++i) {
@@ -221,6 +296,9 @@ int main(int argc, char** argv) {
     write(WR, "Nm", Nm);
     write(WR, "eresid", eresid);
     write(WR, "inner_tol", inner_tol);
+    write(WR, "mixed", mixed);
+    write(WR, "mp_inner_tol", mp_inner_tol);
+    write(WR, "mp_norm_mult", mp_norm_mult);
     write(WR, "Nconv", Nconv);
     write(WR, "nsolve_ira", nsolve_ira);
     write(WR, "s_re", s_re);
